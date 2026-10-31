@@ -1,6 +1,6 @@
 import React from 'react';
 import { Icon } from '../../../components/common/Icon';
-import { getDriveConfig } from './DriveConfigModal';
+import { GOOGLE_DRIVE_CONFIG } from '../../../../infrastructure/config/endpoints.config';
 
 interface BatchParticipantItem {
   identifier: string;
@@ -31,7 +31,7 @@ export const GenerateBatchModal: React.FC<GenerateBatchModalProps> = ({
 }) => {
   if (!isOpen) return null;
 
-  const driveConfig = getDriveConfig();
+  const folderId = GOOGLE_DRIVE_CONFIG.certificatesFolderId;
   const activeOrganizers = organizers.filter(
     (o) => o.sendCertificate && !['generado', 'emitido'].includes(o.generationStatus?.trim().toLowerCase() || '')
   );
@@ -73,12 +73,12 @@ export const GenerateBatchModal: React.FC<GenerateBatchModalProps> = ({
                   Carpeta destino en Google Drive
                 </div>
                 <div className="batch-destination-id">
-                  {driveConfig.folderId}
+                  {folderId}
                 </div>
               </div>
             </div>
             <a
-              href={`https://drive.google.com/drive/folders/${encodeURIComponent(driveConfig.folderId)}`}
+              href={`https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`}
               target="_blank"
               rel="noopener noreferrer"
               className="batch-destination-link"

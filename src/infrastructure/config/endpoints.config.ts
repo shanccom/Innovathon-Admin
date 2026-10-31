@@ -41,3 +41,10 @@ export const GOOGLE_SHEETS_CONFIG = {
   organizersSpreadsheetId: '1tr7NlaUsvnhdeEFYgw3rEHhsetUHY83qcqdcx11ezqA',
   participantsSpreadsheetId: '1U48ftJJns3-4waJrt4A4uaI4OBNQoeyg1sOzzvXllI8',
 } as const;
+
+/**
+ * Configuración centralizada de carpetas en Google Drive
+ */
+export const GOOGLE_DRIVE_CONFIG = {
+  certificatesFolderId: '1QIMI2AGnVSDgVMJjPYNp9h9AqVJgAh_u',
+} as const;

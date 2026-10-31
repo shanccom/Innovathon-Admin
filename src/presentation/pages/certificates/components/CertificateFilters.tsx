@@ -19,7 +19,6 @@ interface CertificateFiltersProps {
   showFilters: boolean;
   roleFilterLabel?: string;
   areaFilterLabel?: string;
-  driveFolderId?: string;
   spreadsheetId?: string;
   isBulkUpdating?: boolean;
   onRefresh?: () => void;
@@ -44,7 +43,6 @@ export const CertificateFilters: React.FC<CertificateFiltersProps> = ({
   showFilters,
   roleFilterLabel = 'Rol',
   areaFilterLabel = 'Área',
-  driveFolderId,
   spreadsheetId,
   isBulkUpdating = false,
   onRefresh,
@@ -89,18 +87,6 @@ export const CertificateFilters: React.FC<CertificateFiltersProps> = ({
             >
               <Icon name="table" />
               <span>Abrir Google Sheet ↗</span>
-            </a>
-          )}
-          {driveFolderId && (
-            <a
-              href={`https://drive.google.com/drive/folders/${encodeURIComponent(driveFolderId)}`}
-              target="_blank"
-              rel="noreferrer"
-              className="btn btn-secondary"
-              title="Abrir carpeta de certificados en Google Drive"
-            >
-              <Icon name="folder" />
-              <span>Abrir carpeta en Drive ↗</span>
             </a>
           )}
           <button

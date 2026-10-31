@@ -8,7 +8,7 @@ import { ParticipantCertificate } from '../../../domain/models/participant-certi
 import { appsScriptOrganizerRepository } from '../../../infrastructure/repositories/apps-script-organizer.repository';
 import { appsScriptParticipantCertificateRepository } from '../../../infrastructure/repositories/apps-script-participant-certificate.repository';
 import { CertificateGenerationItem } from '../../../domain/repositories/organizer.repository';
-import { GOOGLE_SHEETS_CONFIG } from '../../../infrastructure/config/endpoints.config';
+import { GOOGLE_SHEETS_CONFIG, GOOGLE_DRIVE_CONFIG } from '../../../infrastructure/config/endpoints.config';
 import { AREA_DIRECTOR_ROLE_KEY, OrgEmissionType } from '../../../domain/models/certificate-type.model';
 import { filterCertificateRecords, getBulkCertificateTargets } from './certificate-table.utils';
 import {
@@ -17,8 +17,6 @@ import {
   CertificateTable,
   CertificateTableSkeleton,
   GenerateBatchModal,
-  DriveConfigModal,
-  getDriveConfig,
   EmptyStatePending,
 } from './components';
 
@@ -59,10 +57,15 @@ export const CertificatesPage: React.FC = () => {
 
   useEffect(() => {
     document.title = 'Gestión de Certificados - Innovathon Manager';
+    try {
+      localStorage.removeItem('innovathon_cert_drive_folder_id');
+    } catch {
+      // Ignore if localStorage is unavailable
+    }
   }, []);
 
   const [activeTab, setActiveTab] = useState<'organizers' | 'participants' | 'speakers' | 'sponsors'>('organizers');
-  const [driveFolderId, setDriveFolderId] = useState<string>(() => getDriveConfig().folderId);
+  const driveFolderId = GOOGLE_DRIVE_CONFIG.certificatesFolderId;
 
   // Filters state
   const [search, setSearch] = useState('');
@@ -113,7 +116,6 @@ export const CertificatesPage: React.FC = () => {
 
   // Modals state
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
-  const [isDriveConfigOpen, setIsDriveConfigOpen] = useState(false);
   const [isProcessingBatch, setIsProcessingBatch] = useState(false);
   const [batchSuccessNotice, setBatchSuccessNotice] = useState<string | null>(null);
   const [isBulkUpdating, setIsBulkUpdating] = useState(false);
@@ -137,11 +139,6 @@ export const CertificatesPage: React.FC = () => {
     window.addEventListener('beforeunload', handler);
     return () => window.removeEventListener('beforeunload', handler);
   }, [isProcessingBatch]);
-
-  // Listen or refresh drive config when modal closes or saves
-  const refreshDriveFolder = () => {
-    setDriveFolderId(getDriveConfig().folderId);
-  };
 
   // Determine current active population dataset and loading/error
   const isOrganizersTab = activeTab === 'organizers';
@@ -572,15 +569,16 @@ export const CertificatesPage: React.FC = () => {
           </p>
         </div>
         <div className="page-actions" style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <button
-            type="button"
+          <a
+            href={`https://drive.google.com/drive/folders/${encodeURIComponent(driveFolderId)}`}
+            target="_blank"
+            rel="noreferrer"
             className="btn btn-secondary"
-            onClick={() => setIsDriveConfigOpen(true)}
-            title="Configurar carpeta destino de Drive y plantilla de Google Slides"
+            title="Abrir carpeta de certificados en Google Drive"
           >
-            <Icon name="settings" />
-            <span>Configurar Drive</span>
-          </button>
+            <Icon name="folder" />
+            <span>Abrir en Drive ↗</span>
+          </a>
           <Link to="/" className="btn btn-secondary">
             <Icon name="arrowLeft" />
             <span>Volver al panel</span>
@@ -692,7 +690,6 @@ export const CertificatesPage: React.FC = () => {
           showFilters={!currentLoading && !currentError && currentList.length > 0}
           roleFilterLabel={isOrganizersTab ? 'Rol' : 'Reto / Eje'}
           areaFilterLabel={isOrganizersTab ? 'Área' : 'Institución'}
-          driveFolderId={driveFolderId}
           spreadsheetId={activeSpreadsheetId}
             isBulkUpdating={isBulkUpdating || isProcessingBatch}
           onRefresh={() => {
@@ -864,17 +861,6 @@ export const CertificatesPage: React.FC = () => {
         populationLabel={isOrganizersTab ? 'organizadores' : 'participantes'}
       />
 
-      {/* Modal de configuración de Google Drive */}
-      <DriveConfigModal
-        isOpen={isDriveConfigOpen}
-        onClose={() => {
-          setIsDriveConfigOpen(false);
-          refreshDriveFolder();
-        }}
-        onSave={() => {
-          refreshDriveFolder();
-        }}
-      />
     </>
   );
 };
