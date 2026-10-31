@@ -22,6 +22,37 @@ import {
   EmptyStatePending,
 } from './components';
 
+async function runChunksWithConcurrency<T>(
+  tasks: (() => Promise<T>)[],
+  concurrency: number,
+  onComplete: (result: T, index: number) => void,
+  shouldCancel: () => boolean,
+  onError?: (err: unknown, index: number) => void,
+): Promise<void> {
+  let nextIndex = 0;
+
+  async function runNext(): Promise<void> {
+    while (nextIndex < tasks.length) {
+      if (shouldCancel()) return;
+      const idx = nextIndex++;
+      try {
+        const result = await tasks[idx]();
+        onComplete(result, idx);
+      } catch (err) {
+        if (onError) {
+          onError(err, idx);
+        }
+      }
+    }
+  }
+
+  const workers = Array.from(
+    { length: Math.min(concurrency, tasks.length) },
+    () => runNext(),
+  );
+  await Promise.all(workers);
+}
+
 export const CertificatesPage: React.FC = () => {
   const { organizers, loading: loadingOrganizers, error: errorOrganizers, refetch: refetchOrganizers } = useOrganizers();
   const { participants, loading: loadingParticipants, error: errorParticipants, refetch: refetchParticipants } = useParticipantCertificates();
@@ -98,6 +129,14 @@ export const CertificatesPage: React.FC = () => {
   useEffect(() => {
     setPartState(participants);
   }, [participants]);
+
+  // Prevent accidental page refresh while batch generation is in progress
+  useEffect(() => {
+    if (!isProcessingBatch) return;
+    const handler = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [isProcessingBatch]);
 
   // Listen or refresh drive config when modal closes or saves
   const refreshDriveFolder = () => {
@@ -422,65 +461,92 @@ export const CertificatesPage: React.FC = () => {
     });
 
     const CHUNK_SIZE = 5;
+    const CONCURRENCY = 3;
     const totalChunks = Math.ceil(allItems.length / CHUNK_SIZE);
-    let totalGenerated = 0;
     cancelBatchRef.current = false;
 
     setIsProcessingBatch(true);
     setIsBatchModalOpen(false);
 
-    try {
-      for (let i = 0; i < allItems.length; i += CHUNK_SIZE) {
-        if (cancelBatchRef.current) {
-          setBatchSuccessNotice(
-            `Generación cancelada por el usuario. Se emitieron ${totalGenerated} certificados antes de cancelar.`
-          );
-          setTimeout(() => setBatchSuccessNotice(null), 7000);
-          return;
-        }
-
-        const chunk = allItems.slice(i, i + CHUNK_SIZE);
-        const chunkIndex = Math.floor(i / CHUNK_SIZE) + 1;
-        setBatchSuccessNotice(
-          `Generando lote ${chunkIndex} de ${totalChunks} (${Math.min(i + CHUNK_SIZE, allItems.length)} de ${allItems.length})...`
-        );
-
-        const response = isOrganizersTab
-          ? await appsScriptOrganizerRepository.generateCertificates(chunk)
-          : await appsScriptParticipantCertificateRepository.generateCertificates(chunk);
-
-        totalGenerated += response.generatedCount;
-
-        const generatedMap = new Map<string, string>();
-        (response.results || []).forEach((res) => {
-          if (res.pdfUrl) {
-            generatedMap.set(res.identifier, res.pdfUrl);
-          }
-        });
-
-        if (isOrganizersTab) {
-          setOrgState((prev) =>
-            prev.map((o) =>
-              generatedMap.has(o.identifier)
-                ? { ...o, generationStatus: 'Generado', drivePdfUrl: generatedMap.get(o.identifier) }
-                : o
-            )
-          );
-        } else {
-          setPartState((prev) =>
-            prev.map((p) =>
-              generatedMap.has(p.identifier)
-                ? { ...p, generationStatus: 'Generado', drivePdfUrl: generatedMap.get(p.identifier) }
-                : p
-            )
-          );
-        }
-      }
-
-      setBatchSuccessNotice(
-        `¡Proceso completado! Se generaron ${totalGenerated} certificados en Google Drive.`
+    // Build task array: each task is a function that processes one chunk
+    const tasks: (() => Promise<{ generatedCount: number; results?: Array<{ identifier: string; pdfUrl?: string }> }>)[] = [];
+    for (let i = 0; i < allItems.length; i += CHUNK_SIZE) {
+      const chunk = allItems.slice(i, i + CHUNK_SIZE);
+      tasks.push(() =>
+        isOrganizersTab
+          ? appsScriptOrganizerRepository.generateCertificates(chunk)
+          : appsScriptParticipantCertificateRepository.generateCertificates(chunk)
       );
-      setTimeout(() => setBatchSuccessNotice(null), 6000);
+    }
+
+    let completedCount = 0;
+    let totalGenerated = 0;
+    const chunkErrors: string[] = [];
+
+    try {
+      await runChunksWithConcurrency(
+        tasks,
+        CONCURRENCY,
+        (result, _idx) => {
+          totalGenerated += result.generatedCount;
+          completedCount++;
+
+          setBatchSuccessNotice(
+            `Generando certificados... (${completedCount} de ${totalChunks} lotes completados)`
+          );
+
+          const generatedMap = new Map<string, string>();
+          (result.results || []).forEach((res) => {
+            if (res.pdfUrl) {
+              generatedMap.set(res.identifier, res.pdfUrl);
+            }
+          });
+
+          if (isOrganizersTab) {
+            setOrgState((prev) =>
+              prev.map((o) =>
+                generatedMap.has(o.identifier)
+                  ? { ...o, generationStatus: 'Generado', drivePdfUrl: generatedMap.get(o.identifier) }
+                  : o
+              )
+            );
+          } else {
+            setPartState((prev) =>
+              prev.map((p) =>
+                generatedMap.has(p.identifier)
+                  ? { ...p, generationStatus: 'Generado', drivePdfUrl: generatedMap.get(p.identifier) }
+                  : p
+              )
+            );
+          }
+        },
+        () => cancelBatchRef.current,
+        (err) => {
+          chunkErrors.push(err instanceof Error ? err.message : 'Error desconocido');
+        },
+      );
+
+      if (cancelBatchRef.current) {
+        setBatchSuccessNotice(
+          `Generación cancelada por el usuario. Se emitieron ${totalGenerated} certificados antes de cancelar.`
+        );
+        setTimeout(() => setBatchSuccessNotice(null), 7000);
+      } else if (chunkErrors.length > 0 && totalGenerated === 0) {
+        setBatchSuccessNotice(
+          `Error en la generación: ${chunkErrors[0]}. Revisa la conexión y el despliegue.`
+        );
+        setTimeout(() => setBatchSuccessNotice(null), 8000);
+      } else if (chunkErrors.length > 0) {
+        setBatchSuccessNotice(
+          `Proceso parcial: Se generaron ${totalGenerated} certificados, pero ${chunkErrors.length} lote(s) no pudieron completarse.`
+        );
+        setTimeout(() => setBatchSuccessNotice(null), 8000);
+      } else {
+        setBatchSuccessNotice(
+          `¡Proceso completado! Se generaron ${totalGenerated} certificados en Google Drive.`
+        );
+        setTimeout(() => setBatchSuccessNotice(null), 6000);
+      }
     } catch (err) {
       setBatchSuccessNotice(
         `Generación interrumpida: ${err instanceof Error ? err.message : 'Error desconocido'}. Los generados previamente quedaron guardados.`
@@ -494,7 +560,7 @@ export const CertificatesPage: React.FC = () => {
   const hasFiltersApplied = Boolean(
     roleFilters.size > 0 || areaFilters.size > 0 || sendFilter !== 'all' || search
   );
-  const isBatchNoticeError = /^(Error|Generación interrumpida|Selecciona|Espera)/.test(batchSuccessNotice || '');
+  const isBatchNoticeError = /^(Error|Generación interrumpida|Selecciona|Espera|Proceso parcial)/.test(batchSuccessNotice || '');
 
   return (
     <>
