@@ -1,9 +1,8 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
-  readonly VITE_CERTIFICATES_APPS_SCRIPT_URL?: string;
-  readonly VITE_ORGANIZERS_SPREADSHEET_ID?: string;
-  readonly VITE_PARTICIPANTS_SPREADSHEET_ID?: string;
+  readonly VITE_GOOGLE_CLIENT_ID?: string;
+  readonly VITE_AUTHORIZED_ADMIN_EMAILS?: string;
 }
 
 declare module '*.png' {
