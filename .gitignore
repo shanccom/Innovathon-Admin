@@ -26,3 +26,8 @@ node_modules
 # Sistema Comunicados (Google Apps Script): se mantiene SOLO en local, no se publica en GitHub
 Sistema Comunicados/
 
+.atl/
+.impeccable/
+docs/
+apps-script/
+odd/

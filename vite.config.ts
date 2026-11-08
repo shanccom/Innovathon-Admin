@@ -31,7 +31,12 @@ function htmlEntryPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), htmlEntryPlugin()],
+  resolve: {
+    dedupe: ['react', 'react-dom'],
+  },
+  optimizeDeps: {
+    include: ['@react-oauth/google', 'react', 'react-dom'],
+  },
   // Use relative base so assets load correctly on GitHub Pages (e.g. /Innovathon-Admin/) and GAS
   base: './',
 });
-
