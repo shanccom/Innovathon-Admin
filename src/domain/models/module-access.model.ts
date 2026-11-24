@@ -104,6 +104,11 @@ export function hasModule(access: UserAccess | null, moduleId: AppModuleId): boo
   return !!access && access.modules.indexOf(moduleId) !== -1;
 }
 
+/** True only when every module is granted (full admin). Gates the dashboard. */
+export function hasAllModules(access: UserAccess | null): boolean {
+  return !!access && APP_MODULES.every((moduleId) => hasModule(access, moduleId));
+}
+
 /** First granted module following APP_MODULES order, or null when none. */
 export function firstAllowedModule(access: UserAccess | null): AppModuleId | null {
   if (!access) return null;
@@ -111,4 +116,16 @@ export function firstAllowedModule(access: UserAccess | null): AppModuleId | nul
     if (hasModule(access, moduleId)) return moduleId;
   }
   return null;
+}
+
+/** Keeps only known module ids, without duplicates, in APP_MODULES order. */
+export function sanitizeModules(values: unknown): AppModuleId[] {
+  if (!Array.isArray(values)) return [];
+  return APP_MODULES.filter((moduleId) => values.indexOf(moduleId) !== -1);
+}
+
+export function sameModules(a: readonly AppModuleId[], b: readonly AppModuleId[]): boolean {
+  const left = sanitizeModules(a);
+  const right = sanitizeModules(b);
+  return left.length === right.length && left.every((moduleId, i) => moduleId === right[i]);
 }

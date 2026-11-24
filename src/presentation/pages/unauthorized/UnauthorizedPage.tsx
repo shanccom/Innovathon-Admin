@@ -106,7 +106,7 @@ export const UnauthorizedPage: React.FC = () => {
         </button>
 
         <div className="auth-footer-note">
-          Si consideras que esto es un error, solicita al administrador del evento que incluya tu correo en el archivo de configuración.
+          Si consideras que esto es un error, solicita al administrador del evento que habilite tu correo y tus módulos de acceso.
         </div>
       </div>
     </div>

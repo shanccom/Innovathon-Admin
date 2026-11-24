@@ -5,6 +5,7 @@ import {
   GenerateCertificatesResponse,
 } from '../../domain/repositories/organizer.repository';
 import { APPS_SCRIPT_ENDPOINTS } from '../config/endpoints.config';
+import { DEFAULT_JSONP_TIMEOUT_MS, fetchViaJsonp as fetchJsonp } from '../api/jsonp.client';
 
 interface ParticipantResponse {
   success?: boolean;
@@ -18,46 +19,15 @@ interface UpdateResponse {
   error?: string;
 }
 
-const JSONP_TIMEOUT_MS = 35_000;
+const JSONP_ERROR_MESSAGE =
+  'No se pudo conectar con Apps Script para certificados de participantes. Verifica la URL y el despliegue.';
 
-function fetchViaJsonp(url: string, timeoutMs = JSONP_TIMEOUT_MS): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const callbackName = `__jsonp_part_cert_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-    const script = document.createElement('script');
-    script.crossOrigin = 'anonymous';
-    let settled = false;
-
-    const cleanup = () => {
-      delete (window as unknown as Record<string, unknown>)[callbackName];
-      if (script.parentNode) script.parentNode.removeChild(script);
-    };
-
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error('No se pudo conectar con Apps Script para certificados de participantes. Verifica la URL y el despliegue.'));
-    }, timeoutMs);
-
-    (window as unknown as Record<string, unknown>)[callbackName] = (payload: unknown) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      cleanup();
-      resolve(payload);
-    };
-
-    script.src = `${url}${url.includes('?') ? '&' : '?'}callback=${callbackName}`;
-    script.onerror = (event) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      cleanup();
-      console.error('[AppsScriptParticipant] Fallo al cargar script JSONP:', script.src, event);
-      reject(new Error('No se pudo conectar con Apps Script para certificados de participantes. Verifica la URL y el despliegue.'));
-    };
-
-    document.body.appendChild(script);
+function fetchViaJsonp(url: string, timeoutMs = DEFAULT_JSONP_TIMEOUT_MS): Promise<unknown> {
+  return fetchJsonp(url, {
+    timeoutMs,
+    errorMessage: JSONP_ERROR_MESSAGE,
+    callbackPrefix: '__jsonp_part_cert',
+    logLabel: '[AppsScriptParticipant]',
   });
 }
 
