@@ -135,3 +135,19 @@ export interface TeamDeliverablesSummary {
   nothingSentPercent: number;
   byDeliverable: Record<DeliverableId, DeliverableStatusCounts>;
 }
+
+/**
+ * Backend-reported problem reading a deliverable's response sheet. The
+ * affected column or sheet is treated as empty, so statuses may undercount.
+ */
+export type DeliverablesWarning =
+  | { deliverableId: DeliverableId; kind: 'missingHeader'; name: string }
+  | { deliverableId: DeliverableId; kind: 'missingSheet'; name: string };
+
+/** Raw deliverables data as served by the backend (no status computed). */
+export interface DeliverablesSnapshot {
+  generatedAt: string; // ISO 8601
+  teams: string[];
+  submissionsByDeliverable: Record<DeliverableId, DeliverableSubmission[]>;
+  warnings: DeliverablesWarning[];
+}
