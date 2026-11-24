@@ -40,6 +40,7 @@ export function normalizeHeader(value: unknown): string {
   return String(value ?? '')
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
+    .replace(/[‐-―−﹘﹣－]/g, '-')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
