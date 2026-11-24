@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import source from '../../apps-script/certificates/Code.gs?raw';
+import source from '../../apps-script/certificates/Certificados.gs?raw';
 
 function snapshotHash(snapshot: string): string {
   let hash = 2166136261;
