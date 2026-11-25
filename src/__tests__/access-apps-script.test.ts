@@ -1,5 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
-import source from '../../apps-script/access/Acceso.gs?raw';
+
+// Apps Script evaluates every .gs file of the project in one global scope.
+const scriptFiles = import.meta.glob<string>('../../apps-script/access/*.gs', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+});
+const source = Object.keys(scriptFiles)
+  .sort()
+  .map((path) => scriptFiles[path])
+  .join('\n');
 
 const CLIENT_ID = 'client-123.apps.googleusercontent.com';
 const NOW_SECONDS = Math.floor(Date.now() / 1000);
@@ -85,18 +95,33 @@ function createEnv(env: Env = {}) {
     getContentText: () => JSON.stringify(token.body ?? {}),
   }));
 
+  const getProperties = vi.fn(() => ({ ...properties }));
+  const fullReads = vi.fn();
+  const mockSheet = (values: unknown[][]) => ({
+    getDataRange: () => ({
+      getValues: () => {
+        fullReads();
+        return values;
+      },
+    }),
+    getLastColumn: () => values.reduce((max, row) => Math.max(max, row.length), 0),
+    getRange: (_row: number, _col: number, _rows: number, cols: number) => ({
+      getValues: () => [(values[0] ?? []).slice(0, cols)],
+    }),
+  });
+  const openById = vi.fn((id: string) => ({
+    getSheetByName: (name: string) => {
+      const values = sheets[id]?.[name];
+      return values ? mockSheet(values) : null;
+    },
+    getSheets: () => Object.values(sheets[id] ?? {}).map(mockSheet),
+  }));
+
   const globals = {
     PropertiesService: {
-      getScriptProperties: () => ({ getProperty: (key: string) => properties[key] ?? null }),
+      getScriptProperties: () => ({ getProperties }),
     },
-    SpreadsheetApp: {
-      openById: (id: string) => ({
-        getSheetByName: (name: string) => {
-          const values = sheets[id]?.[name];
-          return values ? { getDataRange: () => ({ getValues: () => values }) } : null;
-        },
-      }),
-    },
+    SpreadsheetApp: { openById },
     CacheService: {
       getScriptCache: () => ({
         get: (key: string) => cacheStore.get(key) ?? null,
@@ -147,7 +172,7 @@ function createEnv(env: Env = {}) {
     return { ...result, body: JSON.parse(result.content) };
   };
 
-  return { ...api, call, fetch, cacheStore, globals };
+  return { ...api, call, fetch, cacheStore, globals, getProperties, openById, fullReads };
 }
 
 describe('access Apps Script: token verification', () => {
@@ -248,6 +273,32 @@ describe('access Apps Script: deliverablesStatus', () => {
     expect(missing).not.toContain('3. Skateholder Map');
     expect(missing).not.toContain('Ficha técnica - Banco de soluciones');
   });
+
+  it('finds the response tab by its headers when it is not named Form_Responses', () => {
+    const sheets = defaultSheets();
+    sheets['lienzos-ss'] = {
+      Notas: [['Comentarios'], ['algo']],
+      'Respuestas de formulario 1': sheets['lienzos-ss'].Form_Responses,
+    };
+    const { call, fullReads } = createEnv({ sheets });
+    const { body } = call({ action: 'deliverablesStatus', idToken: 'tok' });
+
+    expect(body.deliverables.lienzos).toHaveLength(1);
+    expect(body.deliverables.lienzos[0].team).toBe('Alfa');
+    // Usuarios, Equipos and the three response tabs: "Notas" is probed by header only.
+    expect(fullReads).toHaveBeenCalledTimes(5);
+    expect(body.warnings).not.toContainEqual({ deliverableId: 'lienzos', missingSheet: 'Form_Responses' });
+  });
+
+  it('warns missingSheet when no tab has the response headers', () => {
+    const sheets = defaultSheets();
+    sheets['pitch-ss'] = { Hoja1: [['Otra cosa']] };
+    const { call } = createEnv({ sheets });
+    const { body } = call({ action: 'deliverablesStatus', idToken: 'tok' });
+
+    expect(body.deliverables.pitch).toEqual([]);
+    expect(body.warnings).toContainEqual({ deliverableId: 'pitch', missingSheet: 'Form_Responses' });
+  });
 });
 
 describe('access Apps Script: syncTeamsToForms', () => {
@@ -309,16 +360,54 @@ describe('access Apps Script: routing and response', () => {
     expect(JSON.parse(result.content)).toEqual({ ok: false, error: 'UNKNOWN_ACTION' });
   });
 
-  it('hides internal error details behind INTERNAL_ERROR', () => {
+  it('reports SPREADSHEET_UNAVAILABLE naming the property when a spreadsheet cannot be opened', () => {
     const env = createEnv();
     // The mocked global object is shared by reference with the evaluated script.
-    env.globals.SpreadsheetApp.openById = () => {
+    env.openById.mockImplementation(() => {
       throw new Error('boom secret');
-    };
+    });
+    const { body, content } = env.call({ action: 'getMyAccess', idToken: 'tok' });
+    expect(body).toEqual({ ok: false, error: 'SPREADSHEET_UNAVAILABLE', key: 'ACCESS_SPREADSHEET_ID' });
+    expect(content).not.toContain('secret');
+    expect(env.globals.console.error).toHaveBeenCalled();
+  });
+
+  it('hides internal error details behind INTERNAL_ERROR', () => {
+    const env = createEnv();
+    env.openById.mockImplementation(() => ({
+      getSheetByName: () => {
+        throw new Error('boom secret');
+      },
+      getSheets: () => [],
+    }));
     const { body, content } = env.call({ action: 'getMyAccess', idToken: 'tok' });
     expect(body).toEqual({ ok: false, error: 'INTERNAL_ERROR' });
     expect(content).not.toContain('secret');
     expect(env.globals.console.error).toHaveBeenCalled();
+  });
+
+  it('loads every script file', () => {
+    expect(Object.keys(scriptFiles).map((path) => path.split('/').pop()).sort()).toEqual([
+      'Access.gs',
+      'Auth.gs',
+      'Config.gs',
+      'Deliverables.gs',
+      'TeamsSync.gs',
+      'Utils.gs',
+      'WebApp.gs',
+    ]);
+  });
+
+  it('reads properties once and opens each spreadsheet once per request', () => {
+    const env = createEnv();
+    expect(env.call({ action: 'deliverablesStatus', idToken: 'tok' }).body.ok).toBe(true);
+    expect(env.getProperties).toHaveBeenCalledTimes(1);
+    const openedIds = env.openById.mock.calls.map(([id]) => id);
+    expect(openedIds.sort()).toEqual(['access-ss', 'ficha-ss', 'lienzos-ss', 'pitch-ss']);
+
+    // A new request starts fresh, so sheet edits apply immediately.
+    env.call({ action: 'getMyAccess', idToken: 'tok' });
+    expect(env.getProperties).toHaveBeenCalledTimes(2);
   });
 
   it('reports SHEET_NOT_FOUND when the users sheet is missing', () => {
