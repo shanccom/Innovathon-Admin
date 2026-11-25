@@ -102,7 +102,10 @@ export function parseDeliverablesResponse(payload: unknown): DeliverablesSnapsho
   if (payload.ok !== true) {
     const code = payload.error;
     if (code === 'INVALID_TOKEN' || code === 'FORBIDDEN') throw new AccessError(code);
-    throw new AccessError('SERVER', `Deliverables backend error: ${String(code ?? 'UNKNOWN')}`);
+    const backendCode = typeof code === 'string' && code ? code : 'UNKNOWN';
+    const key = typeof payload.key === 'string' && payload.key ? payload.key : '';
+    const detail = key ? `${backendCode}: ${key}` : backendCode;
+    throw new AccessError('SERVER', `Deliverables backend error: ${detail}`, detail);
   }
 
   if (!Array.isArray(payload.teams) || !isRecord(payload.deliverables)) {

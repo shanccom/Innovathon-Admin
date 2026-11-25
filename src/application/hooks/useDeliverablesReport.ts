@@ -30,7 +30,9 @@ const ERROR_DECISIONS: Record<AccessErrorCode, Omit<DeliverablesErrorDecision, '
 /** Maps any failure to a user-facing message and the action the UI should take. */
 export function resolveDeliverablesError(error: unknown): DeliverablesErrorDecision {
   const code: AccessErrorCode = isAccessError(error) ? error.code : 'SERVER';
-  return { code, ...ERROR_DECISIONS[code] };
+  const decision = { code, ...ERROR_DECISIONS[code] };
+  const detail = isAccessError(error) ? error.detail : undefined;
+  return detail ? { ...decision, message: `${decision.message} (Código: ${detail})` } : decision;
 }
 
 export interface DeliverablesReportState {

@@ -10,11 +10,14 @@ export type AccessErrorCode = 'INVALID_TOKEN' | 'FORBIDDEN' | 'NETWORK' | 'SERVE
 
 export class AccessError extends Error {
   readonly code: AccessErrorCode;
+  /** Backend diagnostic safe to show (e.g. "CONFIG_MISSING: LIENZOS_SPREADSHEET_ID"). */
+  readonly detail?: string;
 
-  constructor(code: AccessErrorCode, message?: string) {
+  constructor(code: AccessErrorCode, message?: string, detail?: string) {
     super(message ?? `Access check failed: ${code}`);
     this.name = 'AccessError';
     this.code = code;
+    this.detail = detail;
   }
 }
 

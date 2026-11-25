@@ -226,6 +226,18 @@ describe('resolveDeliverablesError', () => {
     expect(network.message).not.toBe(server.message);
   });
 
+  it('surfaces the backend diagnostic code in the SERVER message', () => {
+    let caught: unknown;
+    try {
+      parseDeliverablesResponse({ ok: false, error: 'CONFIG_MISSING', key: 'LIENZOS_SPREADSHEET_ID' });
+    } catch (error) {
+      caught = error;
+    }
+    const decision = resolveDeliverablesError(caught);
+    expect(decision.code).toBe('SERVER');
+    expect(decision.message).toContain('(Código: CONFIG_MISSING: LIENZOS_SPREADSHEET_ID)');
+  });
+
   it('treats unknown errors as SERVER', () => {
     expect(resolveDeliverablesError(new Error('boom'))).toMatchObject({ code: 'SERVER', action: 'retry' });
     expect(resolveDeliverablesError('oops').code).toBe('SERVER');
