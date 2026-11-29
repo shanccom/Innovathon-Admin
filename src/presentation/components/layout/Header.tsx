@@ -22,6 +22,10 @@ const ROUTE_BREADCRUMBS: Record<string, BreadcrumbItem[]> = {
     { label: 'Inicio', path: '/' },
     { label: 'Comunicados', path: '/comunicados' },
   ],
+  '/entregables': [
+    { label: 'Inicio', path: '/' },
+    { label: 'Entregables', path: '/entregables' },
+  ],
 };
 
 export const Header: React.FC = () => {

@@ -3,21 +3,32 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { GoogleOAuthProvider } from '@react-oauth/google';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import {
-  parseAuthorizedEmails,
-  isEmailAuthorized,
-  AUTH_CONFIG,
-} from '../infrastructure/config/auth.config';
+import { AUTH_CONFIG } from '../infrastructure/config/auth.config';
 import {
   parseJwt,
   decodeBase64Url,
   getStoredUser,
   processLoginCredential,
+  revalidateSession,
   AuthContext,
 } from '../application/context/AuthContext';
 import { LoginPage } from '../presentation/pages/login/LoginPage';
 import { UnauthorizedPage } from '../presentation/pages/unauthorized/UnauthorizedPage';
 import { AuthUser } from '../domain/models/auth-user.model';
+import { AccessError, AccessErrorCode } from '../domain/models/access-error.model';
+import { AppModuleId, UserAccess } from '../domain/models/module-access.model';
+import { UserAccessRepository } from '../domain/repositories/user-access.repository';
+import {
+  AppsScriptUserAccessRepository,
+  parseAccessResponse,
+} from '../infrastructure/repositories/apps-script-user-access.repository';
+import {
+  canSeeDashboard,
+  firstAllowedPath,
+  resolveModuleRedirect,
+  resolvePostLoginPath,
+  visibleModules,
+} from '../presentation/components/auth/module-routing';
 
 // Mock storage for Node/Vitest test environment
 function createStorageMock() {
@@ -49,6 +60,41 @@ function createMockJwt(payload: Record<string, unknown>): string {
   const encode = (obj: Record<string, unknown>) =>
     Buffer.from(JSON.stringify(obj)).toString('base64url');
   return `${encode(header)}.${encode(payload)}.mocksignature`;
+}
+
+const futureExp = () => Math.floor(Date.now() / 1000) + 3600;
+
+function grantingRepository(modules: AppModuleId[], email = 'admin@innovathon.pe'): UserAccessRepository {
+  return { getMyAccess: vi.fn(async (): Promise<UserAccess> => ({ email, modules })) };
+}
+
+function failingRepository(error: unknown): UserAccessRepository {
+  return {
+    getMyAccess: vi.fn(async (): Promise<UserAccess> => {
+      throw error;
+    }),
+  };
+}
+
+function makeUser(modules: AppModuleId[], overrides: Partial<AuthUser> = {}): AuthUser {
+  return {
+    id: 'usr-123',
+    email: 'admin@innovathon.pe',
+    name: 'Admin Test',
+    picture: 'https://example.com/avatar.jpg',
+    modules,
+    idToken: createMockJwt({ sub: 'usr-123', email: 'admin@innovathon.pe', exp: futureExp() }),
+    ...overrides,
+  };
+}
+
+function storeSession(user: AuthUser, exp: number = futureExp()) {
+  mockStorage.setItem(AUTH_CONFIG.storageKey, JSON.stringify({ ...user, exp }));
+}
+
+function storedSession(): Record<string, unknown> | null {
+  const raw = mockStorage.getItem(AUTH_CONFIG.storageKey);
+  return raw ? JSON.parse(raw) : null;
 }
 
 describe('Authentication Module - Unit Tests', () => {
@@ -122,166 +168,315 @@ describe('Authentication Module - Unit Tests', () => {
     });
   });
 
-  describe('Email Authorization & Whitelist Configuration', () => {
-    const whitelist = ['admin@gmail.com', 'organizador@unsa.edu.pe', 'coordinador@innovathon.pe'];
+  describe('Login decision flow (processLoginCredential)', () => {
+    const exp = futureExp();
+    const credential = createMockJwt({
+      sub: 'google-sub-1',
+      email: 'admin@innovathon.pe',
+      name: 'Admin Autorizado',
+      picture: 'https://example.com/a.jpg',
+      exp,
+    });
+    const storage = mockStorage as unknown as Storage;
 
-    it('should authorize emails that match directly in whitelist', () => {
-      expect(isEmailAuthorized('admin@gmail.com', whitelist)).toBe(true);
-      expect(isEmailAuthorized('organizador@unsa.edu.pe', whitelist)).toBe(true);
+    it('persists the session with modules, idToken and exp and targets the first allowed module', async () => {
+      const repository = grantingRepository(['comunicados', 'certificados']);
+
+      const outcome = await processLoginCredential(credential, repository, storage);
+
+      expect(repository.getMyAccess).toHaveBeenCalledWith(credential);
+      expect(outcome.status).toBe('authorized');
+      if (outcome.status !== 'authorized') return;
+      expect(outcome.redirectTo).toBe('/certificados');
+      expect(outcome.user).toEqual({
+        id: 'google-sub-1',
+        email: 'admin@innovathon.pe',
+        name: 'Admin Autorizado',
+        picture: 'https://example.com/a.jpg',
+        modules: ['certificados', 'comunicados'],
+        idToken: credential,
+      });
+      expect(storedSession()).toMatchObject({
+        id: 'google-sub-1',
+        modules: ['certificados', 'comunicados'],
+        idToken: credential,
+        exp,
+      });
     });
 
-    it('should authorize regardless of case differences (uppercase / lowercase)', () => {
-      expect(isEmailAuthorized('ADMIN@GMAIL.COM', whitelist)).toBe(true);
-      expect(isEmailAuthorized('Organizador@UNSA.EDU.PE', whitelist)).toBe(true);
-      expect(isEmailAuthorized('CoOrDiNaDoR@Innovathon.PE', whitelist)).toBe(true);
+    it('rejects FORBIDDEN accounts without persisting and returns the profile for feedback', async () => {
+      const outcome = await processLoginCredential(credential, failingRepository(new AccessError('FORBIDDEN')), storage);
+
+      expect(outcome).toEqual({
+        status: 'forbidden',
+        profile: { email: 'admin@innovathon.pe', name: 'Admin Autorizado', picture: 'https://example.com/a.jpg' },
+      });
+      expect(storedSession()).toBeNull();
     });
 
-    it('should trim surrounding whitespace from input email', () => {
-      expect(isEmailAuthorized('   admin@gmail.com   ', whitelist)).toBe(true);
-      expect(isEmailAuthorized('\torganizador@unsa.edu.pe\n', whitelist)).toBe(true);
+    it('treats an active user with zero modules as forbidden', async () => {
+      const outcome = await processLoginCredential(credential, grantingRepository([]), storage);
+
+      expect(outcome.status).toBe('forbidden');
+      expect(storedSession()).toBeNull();
     });
 
-    it('should reject emails not present in the whitelist', () => {
-      expect(isEmailAuthorized('intruder@gmail.com', whitelist)).toBe(false);
-      expect(isEmailAuthorized('admin@gmail.org', whitelist)).toBe(false);
-      expect(isEmailAuthorized('', whitelist)).toBe(false);
+    it('reports INVALID_TOKEN when the backend rejects the token', async () => {
+      const outcome = await processLoginCredential(credential, failingRepository(new AccessError('INVALID_TOKEN')), storage);
+
+      expect(outcome).toEqual({ status: 'error', reason: 'INVALID_TOKEN' });
+      expect(storedSession()).toBeNull();
     });
 
-    it('should parse comma-separated string list correctly with whitespace and casing', () => {
-      const raw = '  admin@gmail.com , OTRO@UNSA.EDU.PE,  ,  staff@innovathon.pe  ';
-      const parsed = parseAuthorizedEmails(raw);
+    it('reports INVALID_TOKEN for a malformed credential without calling the backend', async () => {
+      const repository = grantingRepository(['asistencias']);
+      const outcome = await processLoginCredential('not-a-jwt', repository, storage);
 
-      expect(parsed).toEqual([
-        'admin@gmail.com',
-        'otro@unsa.edu.pe',
-        'staff@innovathon.pe',
-      ]);
-
-      expect(isEmailAuthorized('otro@unsa.edu.pe', parsed)).toBe(true);
-      expect(isEmailAuthorized('OTRO@UNSA.EDU.PE', parsed)).toBe(true);
-      expect(isEmailAuthorized('unknown@domain.com', parsed)).toBe(false);
+      expect(outcome).toEqual({ status: 'error', reason: 'INVALID_TOKEN' });
+      expect(repository.getMyAccess).not.toHaveBeenCalled();
     });
 
-    it('should return empty array for empty, undefined, or null raw email strings', () => {
-      expect(parseAuthorizedEmails('')).toEqual([]);
-      expect(parseAuthorizedEmails(null)).toEqual([]);
-      expect(parseAuthorizedEmails(undefined)).toEqual([]);
-    });
+    it.each<[string, unknown, string]>([
+      ['AccessError NETWORK', new AccessError('NETWORK'), 'NETWORK'],
+      ['AccessError SERVER', new AccessError('SERVER'), 'SERVER'],
+      ['an unexpected Error', new Error('boom'), 'NETWORK'],
+    ])('reports a retryable error for %s', async (_label, error, reason) => {
+      const outcome = await processLoginCredential(credential, failingRepository(error), storage);
 
-    it('should reject all emails if whitelist is empty', () => {
-      expect(isEmailAuthorized('admin@gmail.com', [])).toBe(false);
-    });
-
-    it('should default to AUTH_CONFIG.authorizedEmails when list is omitted', () => {
-      // By default in test environment without env vars, authorizedEmails is an array
-      expect(Array.isArray(AUTH_CONFIG.authorizedEmails)).toBe(true);
-      expect(AUTH_CONFIG.storageKey).toBe('innovathon_auth_user');
+      expect(outcome).toEqual({ status: 'error', reason });
+      expect(storedSession()).toBeNull();
     });
   });
 
-  describe('Session Persistence and Expiry Logic', () => {
-    const validUser: AuthUser = {
-      id: 'usr-123',
-      email: 'admin@innovathon.pe',
-      name: 'Admin Test',
-      picture: 'https://example.com/avatar.jpg',
-      isAuthorized: true,
-    };
-
-    it('should return null when no session is in localStorage', () => {
+  describe('Session restore (getStoredUser)', () => {
+    it('returns null when no session is in storage', () => {
       expect(getStoredUser()).toBeNull();
     });
 
-    it('should load active session when exp is in the future', () => {
-      const futureExp = Math.floor(Date.now() / 1000) + 3600; // 1 hour ahead
-      mockStorage.setItem(
-        AUTH_CONFIG.storageKey,
-        JSON.stringify({ ...validUser, exp: futureExp })
-      );
+    it('restores an unexpired session with modules and idToken', () => {
+      const user = makeUser(['asistencias', 'entregables']);
+      storeSession(user);
 
-      const loaded = getStoredUser();
-      expect(loaded).not.toBeNull();
-      expect(loaded?.id).toBe(validUser.id);
-      expect(loaded?.email).toBe(validUser.email);
-      expect(loaded?.name).toBe(validUser.name);
-      expect(loaded?.isAuthorized).toBe(true);
+      expect(getStoredUser()).toEqual(user);
     });
 
-    it('should load active session when user object is nested with exp', () => {
-      const futureExp = Math.floor(Date.now() / 1000) + 3600;
-      mockStorage.setItem(
-        AUTH_CONFIG.storageKey,
-        JSON.stringify({ user: validUser, exp: futureExp })
-      );
+    it('restores a session nested under a user key', () => {
+      const user = makeUser(['entregables']);
+      mockStorage.setItem(AUTH_CONFIG.storageKey, JSON.stringify({ user, exp: futureExp() }));
 
-      const loaded = getStoredUser();
-      expect(loaded).not.toBeNull();
-      expect(loaded?.id).toBe(validUser.id);
-      expect(loaded?.email).toBe(validUser.email);
+      expect(getStoredUser()?.id).toBe(user.id);
     });
 
-    it('should expire and remove session when exp is in the past', () => {
-      const pastExp = Math.floor(Date.now() / 1000) - 100; // Expired 100 seconds ago
+    it('drops unknown module ids from the stored session', () => {
+      const user = makeUser(['certificados']);
       mockStorage.setItem(
         AUTH_CONFIG.storageKey,
-        JSON.stringify({ ...validUser, exp: pastExp })
+        JSON.stringify({ ...user, modules: ['admin', 'certificados'], exp: futureExp() })
       );
 
-      const loaded = getStoredUser();
-      expect(loaded).toBeNull();
-      expect(mockStorage.getItem(AUTH_CONFIG.storageKey)).toBeNull();
+      expect(getStoredUser()?.modules).toEqual(['certificados']);
     });
 
-    it('should remove corrupted JSON from localStorage and return null', () => {
+    it('expires and removes a session whose exp is in the past', () => {
+      storeSession(makeUser(['asistencias']), Math.floor(Date.now() / 1000) - 100);
+
+      expect(getStoredUser()).toBeNull();
+      expect(storedSession()).toBeNull();
+    });
+
+    it('removes corrupted JSON and returns null', () => {
       mockStorage.setItem(AUTH_CONFIG.storageKey, '{ invalid json string');
 
-      const loaded = getStoredUser();
-      expect(loaded).toBeNull();
+      expect(getStoredUser()).toBeNull();
       expect(mockStorage.getItem(AUTH_CONFIG.storageKey)).toBeNull();
     });
 
-    it('should return null if stored JSON has incomplete user data', () => {
-      mockStorage.setItem(AUTH_CONFIG.storageKey, JSON.stringify({ other: 'data' }));
-
-      const loaded = getStoredUser();
-      expect(loaded).toBeNull();
-    });
-
-    it('should purge and return null if stored session has isAuthorized === false', () => {
+    it('purges legacy whitelist sessions (no idToken / modules)', () => {
       mockStorage.setItem(
         AUTH_CONFIG.storageKey,
-        JSON.stringify({ ...validUser, isAuthorized: false })
+        JSON.stringify({ id: 'u', email: 'a@b.pe', name: 'A', isAuthorized: true, exp: futureExp() })
       );
 
-      const loaded = getStoredUser();
-      expect(loaded).toBeNull();
-      expect(mockStorage.getItem(AUTH_CONFIG.storageKey)).toBeNull();
+      expect(getStoredUser()).toBeNull();
+      expect(storedSession()).toBeNull();
     });
 
-    it('should NOT persist to storage when login is attempted with an unauthorized email', () => {
-      const unauthorizedToken = createMockJwt({
-        sub: 'unauth-sub-99',
-        email: 'attacker@random-domain.com',
-        name: 'Random User',
-      });
+    it('purges sessions without any granted module', () => {
+      storeSession(makeUser([]));
 
-      const result = processLoginCredential(unauthorizedToken, mockStorage as unknown as Storage);
-      expect(result.authUser.isAuthorized).toBe(false);
-      expect(result.persisted).toBe(false);
-      expect(mockStorage.getItem(AUTH_CONFIG.storageKey)).toBeNull();
+      expect(getStoredUser()).toBeNull();
+      expect(storedSession()).toBeNull();
+    });
+  });
+
+  describe('Background revalidation (revalidateSession)', () => {
+    const storage = mockStorage as unknown as Storage;
+
+    it('keeps the session when modules are unchanged', async () => {
+      const user = makeUser(['asistencias', 'certificados']);
+      storeSession(user);
+      const repository = grantingRepository(['certificados', 'asistencias']);
+
+      const outcome = await revalidateSession(user, repository, storage);
+
+      expect(repository.getMyAccess).toHaveBeenCalledWith(user.idToken);
+      expect(outcome).toEqual({ action: 'keep' });
+      expect(storedSession()).not.toBeNull();
     });
 
-    it('should persist session to storage when login is successful with an authorized email', () => {
-      const authorizedToken = createMockJwt({
-        sub: 'auth-sub-1',
-        email: 'cameroelguerajosue@gmail.com',
-        name: 'Admin Autorizado',
-      });
+    it('updates the stored session when modules changed', async () => {
+      const user = makeUser(['asistencias']);
+      storeSession(user);
 
-      const result = processLoginCredential(authorizedToken, mockStorage as unknown as Storage);
-      expect(result.authUser.isAuthorized).toBe(true);
-      expect(result.persisted).toBe(true);
-      expect(mockStorage.getItem(AUTH_CONFIG.storageKey)).not.toBeNull();
+      const outcome = await revalidateSession(user, grantingRepository(['asistencias', 'entregables']), storage);
+
+      expect(outcome).toEqual({ action: 'update', user: { ...user, modules: ['asistencias', 'entregables'] } });
+      expect(storedSession()).toMatchObject({ modules: ['asistencias', 'entregables'], idToken: user.idToken });
+      expect(typeof storedSession()?.exp).toBe('number');
+    });
+
+    it.each<AccessErrorCode>(['FORBIDDEN', 'INVALID_TOKEN'])('logs out and clears storage on %s', async (code) => {
+      const user = makeUser(['asistencias']);
+      storeSession(user);
+
+      const outcome = await revalidateSession(user, failingRepository(new AccessError(code)), storage);
+
+      expect(outcome).toEqual({ action: 'logout' });
+      expect(storedSession()).toBeNull();
+    });
+
+    it('logs out when access is revoked down to zero modules', async () => {
+      const user = makeUser(['asistencias']);
+      storeSession(user);
+
+      const outcome = await revalidateSession(user, grantingRepository([]), storage);
+
+      expect(outcome).toEqual({ action: 'logout' });
+      expect(storedSession()).toBeNull();
+    });
+
+    it.each<AccessErrorCode>(['NETWORK', 'SERVER'])('keeps the session on transient %s errors', async (code) => {
+      const user = makeUser(['asistencias']);
+      storeSession(user);
+
+      const outcome = await revalidateSession(user, failingRepository(new AccessError(code)), storage);
+
+      expect(outcome).toEqual({ action: 'keep' });
+      expect(storedSession()).not.toBeNull();
+    });
+
+    it('does not clear a newer session that belongs to another token', async () => {
+      const stale = makeUser(['asistencias'], { idToken: 'stale-token' });
+      const fresh = makeUser(['certificados']);
+      storeSession(fresh);
+
+      const outcome = await revalidateSession(stale, failingRepository(new AccessError('FORBIDDEN')), storage);
+
+      expect(outcome).toEqual({ action: 'logout' });
+      expect(storedSession()).toMatchObject({ idToken: fresh.idToken });
+    });
+  });
+
+  describe('Apps Script access repository (JSONP)', () => {
+    const endpoint = 'https://script.google.com/macros/s/test/exec';
+
+    it('requests getMyAccess with the encoded ID token and parses modules', async () => {
+      const fetcher = vi.fn(async (_url: string): Promise<unknown> => ({
+        ok: true,
+        email: 'Admin@Innovathon.pe',
+        modules: ['entregables', 'unknown', 'asistencias', 'asistencias'],
+      }));
+      const repository = new AppsScriptUserAccessRepository(endpoint, fetcher);
+
+      const access = await repository.getMyAccess('a.b+c/d');
+
+      expect(fetcher).toHaveBeenCalledWith(`${endpoint}?action=getMyAccess&idToken=a.b%2Bc%2Fd`);
+      expect(access).toEqual({ email: 'admin@innovathon.pe', modules: ['asistencias', 'entregables'] });
+    });
+
+    it('maps a transport failure to NETWORK', async () => {
+      const fetcher = vi.fn(async (_url: string): Promise<unknown> => {
+        throw new Error('timeout');
+      });
+      const repository = new AppsScriptUserAccessRepository(endpoint, fetcher);
+
+      await expect(repository.getMyAccess('token')).rejects.toMatchObject({ code: 'NETWORK' });
+    });
+
+    it.each<[string, AccessErrorCode]>([
+      ['INVALID_TOKEN', 'INVALID_TOKEN'],
+      ['FORBIDDEN', 'FORBIDDEN'],
+      ['CONFIG_MISSING', 'SERVER'],
+      ['SHEET_NOT_FOUND', 'SERVER'],
+      ['UNKNOWN_ACTION', 'SERVER'],
+      ['INTERNAL_ERROR', 'SERVER'],
+    ])('maps backend error %s to %s', (error, code) => {
+      expect(() => parseAccessResponse({ ok: false, error })).toThrow(
+        expect.objectContaining({ name: 'AccessError', code })
+      );
+    });
+
+    it.each<[string, unknown]>([
+      ['null', null],
+      ['a string', 'cb()'],
+      ['an array', []],
+      ['missing email and modules', { ok: true }],
+      ['missing modules', { ok: true, email: 'a@b.pe' }],
+      ['empty email', { ok: true, email: '', modules: [] }],
+      ['non-array modules', { ok: true, email: 'a@b.pe', modules: 'asistencias' }],
+    ])('rejects a malformed payload (%s) as SERVER', (_label, payload) => {
+      expect(() => parseAccessResponse(payload)).toThrow(expect.objectContaining({ code: 'SERVER' }));
+    });
+
+    it('accepts an active user with zero modules', () => {
+      expect(parseAccessResponse({ ok: true, email: 'a@b.pe', modules: [] })).toEqual({ email: 'a@b.pe', modules: [] });
+    });
+  });
+
+  describe('Module routing guards', () => {
+    it('allows a granted module (no redirect)', () => {
+      expect(resolveModuleRedirect(makeUser(['certificados']), 'certificados')).toBeNull();
+    });
+
+    it('redirects a missing module to the first allowed module', () => {
+      expect(resolveModuleRedirect(makeUser(['entregables', 'comunicados']), 'asistencias')).toBe('/comunicados');
+    });
+
+    it('redirects to /unauthorized when the user has no module', () => {
+      expect(resolveModuleRedirect(makeUser([]), 'asistencias')).toBe('/unauthorized');
+      expect(firstAllowedPath(makeUser([]))).toBe('/unauthorized');
+    });
+
+    it('redirects anonymous users to /login', () => {
+      expect(resolveModuleRedirect(null, 'asistencias')).toBe('/login');
+    });
+
+    it('returns to the requested page after login only if its module is granted', () => {
+      const user = makeUser(['certificados', 'entregables']);
+      expect(resolvePostLoginPath(user, '/entregables')).toBe('/entregables');
+      expect(resolvePostLoginPath(user, '/asistencias')).toBe('/certificados');
+      expect(resolvePostLoginPath(user, '/')).toBe('/certificados');
+      expect(resolvePostLoginPath(user)).toBe('/certificados');
+    });
+
+    it('shows the dashboard only when every module is granted', () => {
+      const fullAdmin = makeUser(['asistencias', 'certificados', 'comunicados', 'entregables']);
+      expect(canSeeDashboard(fullAdmin)).toBe(true);
+      expect(firstAllowedPath(fullAdmin)).toBe('/');
+      expect(resolvePostLoginPath(fullAdmin, '/')).toBe('/');
+
+      const partial = makeUser(['asistencias', 'certificados', 'comunicados']);
+      expect(canSeeDashboard(partial)).toBe(false);
+      expect(firstAllowedPath(partial)).toBe('/asistencias');
+      expect(canSeeDashboard(null)).toBe(false);
+    });
+
+    it('shows only granted modules in the sidebar, in canonical order', () => {
+      expect(visibleModules(makeUser(['entregables', 'asistencias'])).map((m) => m.path)).toEqual([
+        '/asistencias',
+        '/entregables',
+      ]);
+      expect(visibleModules(null)).toEqual([]);
     });
   });
 
@@ -291,7 +486,7 @@ describe('Authentication Module - Unit Tests', () => {
         user: null,
         login: vi.fn(),
         logout: vi.fn(),
-        isLoading: false,
+        status: 'idle' as const,
       };
 
       const html = renderToStaticMarkup(
@@ -334,11 +529,12 @@ describe('Authentication Module - Unit Tests', () => {
           email: 'unauthorized.user@gmail.com',
           name: 'Persona Externa',
           picture: 'https://lh3.googleusercontent.com/avatar.jpg',
-          isAuthorized: false,
+          modules: [],
+          idToken: 'token',
         },
         login: vi.fn(),
         logout: vi.fn(),
-        isLoading: false,
+        status: 'idle' as const,
       };
 
       const html = renderToStaticMarkup(
@@ -367,11 +563,12 @@ describe('Authentication Module - Unit Tests', () => {
           id: 'u-unauth-2',
           email: 'no.photo@gmail.com',
           name: 'Usuario Sin Foto',
-          isAuthorized: false,
+          modules: [],
+          idToken: 'token',
         },
         login: vi.fn(),
         logout: vi.fn(),
-        isLoading: false,
+        status: 'idle' as const,
       };
 
       const html = renderToStaticMarkup(

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import source from '../../apps-script/certificates/Code.gs?raw';
+import source from '../../apps-script/certificates/Certificados.gs?raw';
 
 function setup(template: unknown = '') {
   const headers = ['IDENTIFICADOR', 'NOMBRES COMPLETOS', 'ROL QUE DESEMPEÑAS', 'ENVIAR CERTIFICADO', 'ESTADO GENERACION', 'URL DRIVE PDF', 'TIPO DE PLANTILLA'];

@@ -3,23 +3,24 @@ import { Link, useLocation } from 'react-router-dom';
 import brandLogo from '../../../assets/images/brand-logo-transparent.png';
 import logoPrincipal from '../../../assets/images/logo-principal.png';
 import { Icon } from '../common/Icon';
+import { useAuth } from '../../../application/context/AuthContext';
+import { AppModuleId } from '../../../domain/models/module-access.model';
+import { canSeeDashboard, DASHBOARD_PATH, visibleModules } from '../auth/module-routing';
+
+const MODULE_ICONS: Record<AppModuleId, string> = {
+  asistencias: 'attendance',
+  certificados: 'certificates',
+  comunicados: 'announcements',
+  entregables: 'inbox',
+};
 
 export const Sidebar: React.FC = () => {
   const location = useLocation();
 
-  const navItems = [
-    { id: 'inicio', path: '/', label: 'Inicio', icon: 'home' },
-    { id: 'asistencias', path: '/asistencias', label: 'Asistencias', icon: 'attendance' },
-    { id: 'certificados', path: '/certificados', label: 'Certificados', icon: 'certificates' },
-    { id: 'comunicados', path: '/comunicados', label: 'Comunicados', icon: 'announcements' },
-  ];
+  const { user } = useAuth();
 
-  const isCurrent = (path: string) => {
-    if (path === '/') {
-      return location.pathname === '/' || location.pathname === '';
-    }
-    return location.pathname === path;
-  };
+  const isCurrent = (path: string) =>
+    location.pathname === path || location.pathname.startsWith(`${path}/`);
 
   return (
     <aside className="app-sidebar" id="appSidebar">
@@ -45,14 +46,25 @@ export const Sidebar: React.FC = () => {
       <nav className="sidebar-nav">
         <div className="nav-section-label">Plataforma</div>
         <div className="sidebar-links-stack">
-          {navItems.map((item) => (
+          {canSeeDashboard(user) && (
+            <Link
+              to={DASHBOARD_PATH}
+              className={`nav-item ${location.pathname === DASHBOARD_PATH || location.pathname === '' ? 'active' : ''}`}
+            >
+              <span className="nav-item-icon">
+                <Icon name="home" />
+              </span>
+              <span className="nav-item-label">Inicio</span>
+            </Link>
+          )}
+          {visibleModules(user).map((item) => (
             <Link
               key={item.id}
               to={item.path}
               className={`nav-item ${isCurrent(item.path) ? 'active' : ''}`}
             >
               <span className="nav-item-icon">
-                <Icon name={item.icon} />
+                <Icon name={MODULE_ICONS[item.id]} />
               </span>
               <span className="nav-item-label">{item.label}</span>
             </Link>

@@ -25,6 +25,13 @@ export const APPS_SCRIPT_ENDPOINTS = {
    * Endpoint para Comunicados masivos (Gmail API / Apps Script MailApp)
    */
   announcements: 'https://script.google.com/macros/s/AKfycbzQ26zi71Dvp0Yz7wluEj5X30gYrjOqGB1NaweJ7H0Vt6iaM84LmQ_kx4k35pa8RmEH/exec',
+
+  /**
+   * Endpoint de Acceso y Entregables (apps-script/access):
+   * - getMyAccess: módulos habilitados para el usuario (hoja «Usuarios»)
+   * - deliverablesStatus: estado de entregables por equipo
+   */
+  access: 'https://script.google.com/macros/s/AKfycbxDv6rZk3VLpozNT3K5dvcSSdYWMl77xmwrCSUkbwBXZ2xWqBBLVf-o6lXJrNOpii2gXw/exec',
 } as const;
 
 /**

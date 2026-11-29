@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import source from '../../apps-script/certificates/Code.gs?raw';
+import source from '../../apps-script/certificates/Certificados.gs?raw';
 
 describe('certificate Apps Script response', () => {
   const makeContentService = (mimeTypes: Record<string, string>) => ({

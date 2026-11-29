@@ -1,23 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { GoogleLogin, CredentialResponse, googleLogout } from '@react-oauth/google';
-import { useAuth } from '../../../application/context/AuthContext';
+import { LoginErrorReason, RejectedProfile, useAuth } from '../../../application/context/AuthContext';
 import { AUTH_CONFIG } from '../../../infrastructure/config/auth.config';
+import { resolvePostLoginPath } from '../../components/auth/module-routing';
 import brandLogo from '../../../assets/images/brand-logo-transparent.png';
 import logoLight from '../../../assets/images/logo-light.png';
 
-interface UnauthorizedAttempt {
-  email: string;
-  name: string;
-  picture?: string;
-}
+const LOGIN_ERROR_MESSAGES: Record<LoginErrorReason, string> = {
+  INVALID_TOKEN: 'No pudimos validar tu sesión de Google. Intenta iniciar sesión nuevamente.',
+  NETWORK: 'No se pudo verificar el acceso. Revisa tu conexión e intenta nuevamente.',
+  SERVER: 'No se pudo verificar el acceso en este momento. Intenta nuevamente en unos minutos.',
+};
 
 export const LoginPage: React.FC = () => {
-  const { user, login } = useAuth();
+  const { user, login, status } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [unauthorizedAttempt, setUnauthorizedAttempt] = useState<UnauthorizedAttempt | null>(null);
+  const [unauthorizedAttempt, setUnauthorizedAttempt] = useState<RejectedProfile | null>(null);
   const googleWrapperRef = useRef<HTMLDivElement>(null);
   const [googleButtonWidth, setGoogleButtonWidth] = useState(240);
 
@@ -36,33 +37,31 @@ export const LoginPage: React.FC = () => {
     return () => observer.disconnect();
   }, [unauthorizedAttempt]);
 
-  // If already authenticated and authorized, redirect immediately
-  useEffect(() => {
-    if (user?.isAuthorized) {
-      const from = (location.state as { from?: { pathname?: string } })?.from?.pathname || '/';
-      navigate(from, { replace: true });
-    }
-  }, [user, navigate, location]);
+  const fromPath = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname;
 
-  const handleSuccess = (credentialResponse: CredentialResponse) => {
+  // If already signed in, go to the requested module (if granted) or the first allowed one
+  useEffect(() => {
+    if (user) {
+      navigate(resolvePostLoginPath(user, fromPath), { replace: true });
+    }
+  }, [user, navigate, fromPath]);
+
+  const handleSuccess = async (credentialResponse: CredentialResponse) => {
     if (!credentialResponse.credential) {
       setErrorMessage('No se recibió la credencial de autenticación de Google.');
       return;
     }
 
+    setErrorMessage(null);
     try {
-      setErrorMessage(null);
-      const authUser = login(credentialResponse.credential);
-      if (authUser.isAuthorized) {
+      const outcome = await login(credentialResponse.credential);
+      if (outcome.status === 'authorized') {
         setUnauthorizedAttempt(null);
-        const from = (location.state as { from?: { pathname?: string } })?.from?.pathname || '/';
-        navigate(from, { replace: true });
+        navigate(resolvePostLoginPath(outcome.user, fromPath), { replace: true });
+      } else if (outcome.status === 'forbidden') {
+        setUnauthorizedAttempt(outcome.profile);
       } else {
-        setUnauthorizedAttempt({
-          email: authUser.email,
-          name: authUser.name,
-          picture: authUser.picture,
-        });
+        setErrorMessage(LOGIN_ERROR_MESSAGES[outcome.reason]);
       }
     } catch (err) {
       console.error('Error during Google authentication:', err);
@@ -179,7 +178,7 @@ export const LoginPage: React.FC = () => {
             </button>
 
             <div className="auth-footer-note">
-              Si consideras que esto es un error, solicita al administrador del evento que incluya tu correo en la lista autorizada.
+              Si consideras que esto es un error, solicita al administrador del evento que habilite tu correo y tus módulos de acceso.
             </div>
           </div>
         ) : (
@@ -195,7 +194,11 @@ export const LoginPage: React.FC = () => {
             </p>
 
             <div className="auth-google-wrapper" ref={googleWrapperRef}>
-              {AUTH_CONFIG.clientId ? <GoogleLogin
+              {status === 'verifying' ? (
+                <p className="auth-description" role="status" aria-live="polite">
+                  Verificando acceso…
+                </p>
+              ) : AUTH_CONFIG.clientId ? <GoogleLogin
                 onSuccess={handleSuccess}
                 onError={handleError}
                 useOneTap={false}
