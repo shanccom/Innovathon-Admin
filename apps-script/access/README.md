@@ -2,6 +2,8 @@
 
 Web app that authorizes admin panel users and serves raw deliverable submission data. Status computation (sent / partial / not sent) happens in the frontend domain, which is the single source of truth.
 
+For the full sign-in flow (frontend and backend), see [docs/authentication.md](../../docs/authentication.md).
+
 ## Files
 
 All files share one global scope; the editor's file order does not matter because no top-level code depends on another file.
