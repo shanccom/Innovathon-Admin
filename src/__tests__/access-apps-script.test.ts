@@ -160,11 +160,12 @@ function createEnv(env: Env = {}) {
   const names = Object.keys(globals);
   const factory = new Function(
     ...names,
-    `${source}; return { doGet: doGet, syncTeamsToForms: syncTeamsToForms };`
+    `${source}; return { doGet: doGet, syncTeamsToForms: syncTeamsToForms, onTeamsSheetEdit: onTeamsSheetEdit };`
   );
   const api = factory(...names.map((n) => globals[n as keyof typeof globals])) as {
     doGet: (e: unknown) => { content: string; mime: string };
     syncTeamsToForms: () => Record<string, unknown>;
+    onTeamsSheetEdit: (e?: unknown) => void;
   };
 
   const call = (parameter: Record<string, string>) => {
@@ -248,7 +249,11 @@ describe('access Apps Script: deliverablesStatus', () => {
 
     expect(body.ok).toBe(true);
     expect(typeof body.generatedAt).toBe('string');
-    expect(body.teams).toEqual(['Alfa', 'Beta', 'Gamma']);
+    expect(body.teams).toEqual([
+      { code: 'Alfa', name: '', members: [] },
+      { code: 'Beta', name: '', members: [] },
+      { code: 'Gamma', name: '', members: [] },
+    ]);
 
     const [lienzos] = body.deliverables.lienzos;
     expect(lienzos.team).toBe('Alfa');
@@ -336,6 +341,59 @@ describe('access Apps Script: syncTeamsToForms', () => {
 
     expect(summary).toMatchObject({ skipped: true, reason: 'NO_TEAMS' });
     expect(dropdown.setChoiceValues).not.toHaveBeenCalled();
+  });
+
+  it('reads structured Equipos + Integrantes, skips inactive teams, and formats composite form labels', () => {
+    const sheets = defaultSheets();
+    sheets['access-ss'].Equipos = [
+      ['CODIGO', 'NOMBRE', 'ACTIVO'],
+      ['Grupo 1', 'X', true],
+      ['Grupo 2', '', true],
+      ['Grupo 3', 'Inactivo', false],
+    ];
+    sheets['access-ss'].Integrantes = [
+      ['CODIGO_EQUIPO', 'NOMBRE', 'ROL'],
+      ['Grupo 1', 'Ana Pérez', 'Líder'],
+      ['Grupo 1', 'Luis Gómez', 'Integrante'],
+      ['Grupo 2', 'Carla Ruiz', ''],
+    ];
+
+    const lienzosTeam = formItem('Equipo', 'LIST');
+    const { call, syncTeamsToForms, onTeamsSheetEdit, cacheStore } = createEnv({
+      sheets,
+      forms: { 'lienzos-form': [lienzosTeam], 'ficha-form': [], 'pitch-form': [] },
+    });
+
+    const { body } = call({ action: 'deliverablesStatus', idToken: 'tok' });
+    expect(body.teams).toEqual([
+      {
+        code: 'Grupo 1',
+        name: 'X',
+        members: [
+          { name: 'Ana Pérez', role: 'Líder' },
+          { name: 'Luis Gómez', role: 'Integrante' },
+        ],
+      },
+      {
+        code: 'Grupo 2',
+        name: '',
+        members: [{ name: 'Carla Ruiz', role: '' }],
+      },
+    ]);
+
+    syncTeamsToForms();
+    expect(lienzosTeam.setChoiceValues).toHaveBeenCalledWith(['Grupo 1 — X', 'Grupo 2']);
+
+    // Editing Integrantes clears deliverables cache without touching forms.
+    lienzosTeam.setChoiceValues.mockClear();
+    cacheStore.set('deliverables:status', '{"ok":true}');
+    onTeamsSheetEdit({ range: { getSheet: () => ({ getName: () => 'Integrantes' }) } });
+    expect(cacheStore.has('deliverables:status')).toBe(false);
+    expect(lienzosTeam.setChoiceValues).not.toHaveBeenCalled();
+
+    // Editing Equipos re-syncs forms automatically.
+    onTeamsSheetEdit({ range: { getSheet: () => ({ getName: () => 'Equipos' }) } });
+    expect(lienzosTeam.setChoiceValues).toHaveBeenCalledWith(['Grupo 1 — X', 'Grupo 2']);
   });
 });
 

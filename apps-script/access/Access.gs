@@ -50,24 +50,111 @@ function loadUsersTable() {
   return { headers: values.length ? values[0] : [], rows: values.slice(1) };
 }
 
-/** Team names from column A of the teams sheet: trimmed, deduped, header/blank skipped. */
+var TEAM_CODE_HEADER = 'codigo';
+var TEAM_NAME_HEADER = 'nombre';
+var MEMBER_TEAM_HEADER = 'codigo_equipo';
+var MEMBER_NAME_HEADER = 'nombre';
+var MEMBER_ROLE_HEADER = 'rol';
+
+function cleanCellText_(value) {
+  return String(value === null || value === undefined ? '' : value)
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Members from the `Integrantes` sheet (`CODIGO_EQUIPO | NOMBRE | ROL`),
+ * grouped by normalized team code. Returns `{}` if the tab does not exist yet.
+ */
+function readTeamMembersByCode_() {
+  var spreadsheet = openSpreadsheetByProperty('ACCESS_SPREADSHEET_ID');
+  var sheet = spreadsheet.getSheetByName(getSettings().membersSheetName);
+  if (!sheet) return {};
+
+  var values = sheet.getDataRange().getValues();
+  if (values.length < 2) return {};
+
+  var headers = values[0];
+  var teamIdx = columnIndex(headers, MEMBER_TEAM_HEADER);
+  var nameIdx = columnIndex(headers, MEMBER_NAME_HEADER);
+  var roleIdx = columnIndex(headers, MEMBER_ROLE_HEADER);
+  if (teamIdx === -1 || nameIdx === -1) return {};
+
+  var byCode = {};
+  for (var r = 1; r < values.length; r++) {
+    var row = values[r];
+    var teamCode = cleanCellText_(cellAt(row, teamIdx));
+    if (!teamCode) continue;
+
+    var name = cleanCellText_(cellAt(row, nameIdx));
+    if (!name) continue;
+    var role = roleIdx !== -1 ? cleanCellText_(cellAt(row, roleIdx)) : '';
+
+    var key = normalizeHeader(teamCode);
+    if (!byCode[key]) byCode[key] = [];
+    byCode[key].push({ name: name, role: role });
+  }
+  return byCode;
+}
+
+/**
+ * Active teams from `Equipos` (`CODIGO | NOMBRE | ACTIVO`) joined with `Integrantes`.
+ * Also supports legacy single-column `Equipo` sheets when `CODIGO` header is absent.
+ */
 function readTeams() {
   var values = openAccessSheet(getSettings().teamsSheetName).getDataRange().getValues();
-  var headerKey = normalizeHeader(getSettings().teamQuestionTitle);
+  if (!values.length) return [];
+
+  var settings = getSettings();
+  var headers = values[0];
+  var codeIdx = columnIndex(headers, TEAM_CODE_HEADER);
+  var nameIdx = columnIndex(headers, TEAM_NAME_HEADER);
+  var activeIdx = columnIndex(headers, ACTIVE_HEADER);
+
+  var hasStructuredHeader = codeIdx !== -1;
+  var startRow = hasStructuredHeader ? 1 : 0;
+  if (!hasStructuredHeader) codeIdx = 0;
+
+  var headerKey = normalizeHeader(settings.teamQuestionTitle);
+  var membersByCode = readTeamMembersByCode_();
   var seen = {};
   var teams = [];
-  for (var r = 0; r < values.length; r++) {
-    var name = String(values[r][0] === null || values[r][0] === undefined ? '' : values[r][0])
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!name) continue;
-    var key = normalizeHeader(name);
-    if (r === 0 && (key === 'equipo' || key === headerKey)) continue;
+
+  for (var r = startRow; r < values.length; r++) {
+    var row = values[r];
+    var code = cleanCellText_(cellAt(row, codeIdx));
+    if (!code) continue;
+
+    var key = normalizeHeader(code);
+    if (!hasStructuredHeader && r === 0 && (key === 'equipo' || key === headerKey || key === TEAM_CODE_HEADER)) continue;
+
+    if (activeIdx !== -1) {
+      var activeCell = cellAt(row, activeIdx);
+      if (activeCell !== '' && activeCell !== null && activeCell !== undefined && !isTruthyCell(activeCell)) {
+        continue;
+      }
+    }
+
     if (seen[key]) continue;
     seen[key] = true;
-    teams.push(name);
+
+    var name = nameIdx !== -1 ? cleanCellText_(cellAt(row, nameIdx)) : '';
+    teams.push({
+      code: code,
+      name: name,
+      members: membersByCode[key] || [],
+    });
   }
   return teams;
+}
+
+/** Composite option label for Google Forms dropdowns: `Grupo 1 — X` or `Grupo 1`. */
+function formatTeamFormLabel(team) {
+  if (!team || !team.code) return '';
+  if (team.name && normalizeHeader(team.name) !== normalizeHeader(team.code)) {
+    return team.code + ' \u2014 ' + team.name;
+  }
+  return team.code;
 }
 
 // ---------------------------------------------------------------------------

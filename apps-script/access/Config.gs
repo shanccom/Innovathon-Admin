@@ -57,6 +57,7 @@ function getSettings() {
   return {
     usersSheetName: propertyOrDefault('USERS_SHEET_NAME', 'Usuarios'),
     teamsSheetName: propertyOrDefault('TEAMS_SHEET_NAME', 'Equipos'),
+    membersSheetName: propertyOrDefault('MEMBERS_SHEET_NAME', 'Integrantes'),
     responsesSheetName: propertyOrDefault('RESPONSES_SHEET_NAME', 'Form_Responses'),
     teamQuestionTitle: propertyOrDefault('TEAM_QUESTION_TITLE', 'Equipo'),
   };
