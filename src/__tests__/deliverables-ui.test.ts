@@ -299,4 +299,45 @@ describe('deliverables panel components (SSR)', () => {
     expect(forbidden).toContain('No tienes permiso');
     expect(forbidden).not.toContain('Reintentar');
   });
+
+  it('filters by team code, custom name, or member name and renders members in table and detail', () => {
+    const structuredReport = buildTeamDeliverablesReport(
+      [
+        {
+          code: 'Grupo 1',
+          name: 'X',
+          members: [
+            { name: 'Ana Pérez', role: 'Líder' },
+            { name: 'Luis Gómez', role: 'Integrante' },
+          ],
+        },
+        { code: 'Grupo 2', name: '', members: [] },
+      ],
+      {},
+    );
+
+    expect(filterTeams(structuredReport.teams, { search: 'grupo 1', overall: 'all' }).map((r) => r.code)).toEqual(['Grupo 1']);
+    expect(filterTeams(structuredReport.teams, { search: 'ana perez', overall: 'all' }).map((r) => r.code)).toEqual(['Grupo 1']);
+
+    const tableHtml = render(
+      React.createElement(DeliverablesTable, {
+        totalTeams: 2,
+        slice: paginate(structuredReport.teams, 1),
+        search: '',
+        overallFilter: 'all',
+        ...tableHandlers,
+      }),
+    );
+    expect(tableHtml).toContain('Grupo 1');
+    expect(tableHtml).toContain('2 integrantes');
+    expect(tableHtml.indexOf('Grupo 1')).toBeLessThan(tableHtml.indexOf('>X<'));
+
+    const detailHtml = render(
+      React.createElement(TeamDeliverablesDetail, { row: structuredReport.teams[0], onClose: vi.fn() }),
+    );
+    expect(detailHtml).toContain('Integrantes');
+    expect(detailHtml).toContain('Ana Pérez');
+    expect(detailHtml).toContain('Líder');
+    expect(detailHtml.indexOf('>Grupo 1<')).toBeLessThan(detailHtml.indexOf('>X<'));
+  });
 });

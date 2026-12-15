@@ -192,4 +192,35 @@ describe('summarizeReport', () => {
     expect(summary.byDeliverable['ficha-tecnica']).toEqual({ sent: 2, partial: 0, not_sent: 2, sentPercent: 50 });
     expect(summary.byDeliverable.pitch).toEqual({ sent: 1, partial: 0, not_sent: 3, sentPercent: 25 });
   });
+
+  it('joins submissions by immutable code across composite form labels and prior renames', () => {
+    const report = buildTeamDeliverablesReport(
+      [
+        {
+          code: 'Grupo 1',
+          name: 'X',
+          members: [{ name: 'Ana Pérez', role: 'Líder' }],
+        },
+        { code: 'Grupo 2', name: '', members: [] },
+      ],
+      {
+        // Submitted before custom name was chosen
+        lienzos: [submission('Grupo 1', '2026-11-01T10:00:00Z', filesFor(['5-whys']))],
+        // Submitted with composite dropdown label
+        'ficha-tecnica': [submission('Grupo 1 — X', '2026-11-02T10:00:00Z', filesFor(['ficha-tecnica']))],
+        // Submitted with custom name only
+        pitch: [submission('x', '2026-11-03T10:00:00Z', filesFor(['pitch']))],
+      },
+    );
+
+    expect(report.unmatched).toEqual([]);
+    const g1 = report.teams[0];
+    expect(g1.code).toBe('Grupo 1');
+    expect(g1.name).toBe('X');
+    expect(g1.team).toBe('X');
+    expect(g1.members).toHaveLength(1);
+    expect(g1.deliverables.lienzos.uploaded).toBe(1);
+    expect(g1.deliverables['ficha-tecnica'].status).toBe('sent');
+    expect(g1.deliverables.pitch.status).toBe('sent');
+  });
 });

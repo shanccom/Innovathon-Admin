@@ -1,7 +1,7 @@
 import React from 'react';
 import { Icon } from '../../../components/common/Icon';
 import { DELIVERABLES, type DeliverableConfig, type TeamDeliverablesRow } from '../../../../domain/models/deliverable.model';
-import type { OverallFilter, PageSlice } from '../deliverables-panel.utils';
+import { pluralize, type OverallFilter, type PageSlice } from '../deliverables-panel.utils';
 import { DeliverableStatusBadge, OverallStatusBadge } from './DeliverableStatusBadge';
 import { DeliverablesPagination } from './DeliverablesPagination';
 
@@ -41,12 +41,12 @@ export const DeliverablesTable: React.FC<DeliverablesTableProps> = ({
       <div className="deliverables-table-toolbar">
         <h2 id={TITLE_ID} className="deliverables-panel-title">Equipos y estado de entregables</h2>
         <div className="deliverables-table-controls">
-          <label className="filter-input deliverables-search">
+            <label className="filter-input deliverables-search">
             <Icon name="search" size={16} aria-hidden="true" />
-            <span className="deliverables-sr-only">Buscar equipo</span>
+            <span className="deliverables-sr-only">Buscar equipo o integrante</span>
             <input
               type="search"
-              placeholder="Buscar equipo…"
+              placeholder="Buscar equipo o integrante…"
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
               disabled={totalTeams === 0}
@@ -87,7 +87,18 @@ export const DeliverablesTable: React.FC<DeliverablesTableProps> = ({
             {slice.items.map((row, index) => (
               <tr key={row.teamKey}>
                 <td className="deliverables-col-index deliverables-num">{slice.from + index}</td>
-                <th scope="row" className="deliverables-team-cell">{row.team}</th>
+                <th scope="row" className="deliverables-team-cell">
+                  <div className="deliverables-team-name">{row.code}</div>
+                  {(row.name || row.members.length > 0) && (
+                    <div className="deliverables-team-meta">
+                      {row.name && <span className="deliverables-team-code">{row.name}</span>}
+                      {row.name && row.members.length > 0 && <span aria-hidden="true">·</span>}
+                      {row.members.length > 0 && (
+                        <span>{pluralize(row.members.length, 'integrante', 'integrantes')}</span>
+                      )}
+                    </div>
+                  )}
+                </th>
                 {deliverables.map((d) => {
                   const result = row.deliverables[d.id];
                   return (
@@ -104,7 +115,7 @@ export const DeliverablesTable: React.FC<DeliverablesTableProps> = ({
                     type="button"
                     className="btn-link-action deliverables-view-btn"
                     onClick={() => onViewTeam(row.teamKey)}
-                    aria-label={`Ver entregables de ${row.team}`}
+                    aria-label={`Ver entregables de ${row.name ? `${row.code} — ${row.name}` : row.code}`}
                     aria-haspopup="dialog"
                   >
                     <Icon name="fileText" size={14} aria-hidden="true" />

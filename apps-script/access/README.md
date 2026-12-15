@@ -26,6 +26,7 @@ All files share one global scope; the editor's file order does not matter becaus
 | `ACCESS_SPREADSHEET_ID` | yes | Spreadsheet holding the users and teams sheets |
 | `USERS_SHEET_NAME` | no | Defaults to `Usuarios` |
 | `TEAMS_SHEET_NAME` | no | Defaults to `Equipos` |
+| `MEMBERS_SHEET_NAME` | no | Defaults to `Integrantes` |
 | `RESPONSES_SHEET_NAME` | no | Preferred response tab name. Defaults to `Form_Responses`; if absent, the first tab whose header row has `Marca temporal` and `Equipo` is used |
 | `TEAM_QUESTION_TITLE` | no | Title of the team question / response column. Defaults to `Equipo` |
 | `LIENZOS_FORM_ID` | yes | Google Form for Lienzos |
@@ -41,7 +42,9 @@ A missing required property returns `{ ok: false, error: "CONFIG_MISSING", key: 
 
 **`Usuarios`** (in `ACCESS_SPREADSHEET_ID`): `email | activo | asistencias | certificados | comunicados | entregables`, using checkboxes. Access is denied by default: a user needs `activo` checked plus each module checked. Accepted "yes" values: checked box, `1`, `true`, `verdadero`, `x`, `si`/`sí`. If an email appears twice, the first row wins.
 
-**`Equipos`** (in `ACCESS_SPREADSHEET_ID`): header `Equipo` in A1, one team name per row below.
+**`Equipos`** (in `ACCESS_SPREADSHEET_ID`): `CODIGO | NOMBRE | ACTIVO`. `CODIGO` is the immutable group identifier (e.g. `Grupo 1`); `NOMBRE` is optional and editable (e.g. `X`); `ACTIVO` is a checkbox (blank defaults to active). Legacy single-column `Equipo` sheets are still supported.
+
+**`Integrantes`** (in `ACCESS_SPREADSHEET_ID`, optional): `CODIGO_EQUIPO | NOMBRE | ROL`, one person per row linked by `CODIGO_EQUIPO`.
 
 **Deliverables**: each deliverable (Lienzos, Ficha Técnica, Pitch) has its own response spreadsheet. The response tab is found by name (`RESPONSES_SHEET_NAME`) or, failing that, by its header row (any tab name works). Columns are matched by header (case, accents, extra spaces and dash variants are ignored):
 
@@ -57,9 +60,9 @@ In each deliverable form, the team question must be a **Dropdown** titled `Equip
 
 ## Syncing teams
 
-Run `syncTeamsToForms` from the Apps Script editor after editing `Equipos`. It copies the team list into the `Equipo` dropdown of the three forms and logs a summary. If `Equipos` is empty, it does nothing (existing options are kept).
+Run `syncTeamsToForms` from the Apps Script editor (or **Innovathon → Sincronizar formularios ahora** in the spreadsheet menu) after editing `Equipos`. It copies the active teams as `CODIGO — NOMBRE` (or `CODIGO` when `NOMBRE` is blank) into the `Equipo` dropdown of the three forms and logs a summary. If `Equipos` is empty, it does nothing (existing options are kept).
 
-Optional: run `installSyncTrigger` once to sync automatically every hour. Running it again does not create duplicates.
+To sync automatically on every edit to `Equipos`, run `installSheetEditTrigger` once (installable `onEdit` trigger; idempotent). Optional: run `installSyncTrigger` once as an hourly fallback.
 
 ## API
 
@@ -68,7 +71,7 @@ All requests are `GET <exec URL>?action=<name>&idToken=<Google ID token>[&callba
 | Action | Requires | Response |
 |---|---|---|
 | `getMyAccess` | active user | `{ ok, email, modules: string[] }` |
-| `deliverablesStatus` | `entregables` | `{ ok, generatedAt, teams: string[], deliverables: { [id]: { team, submittedAt, files: { [itemId]: string[] } }[] }, warnings }` |
+| `deliverablesStatus` | `entregables` | `{ ok, generatedAt, teams: { code, name, members: { name, role }[] }[], deliverables: { [id]: { team, submittedAt, files: { [itemId]: string[] } }[] }, warnings }` |
 
 Errors: `{ ok: false, error }` with `INVALID_TOKEN`, `FORBIDDEN`, `CONFIG_MISSING` (+`key`), `SPREADSHEET_UNAVAILABLE` (+`key`: wrong ID or no access), `SHEET_NOT_FOUND`, `UNKNOWN_ACTION` or `INTERNAL_ERROR`.
 

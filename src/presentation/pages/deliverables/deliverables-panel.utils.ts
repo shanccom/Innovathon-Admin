@@ -30,13 +30,20 @@ export interface TeamFilter {
   overall: OverallFilter;
 }
 
-/** Keeps the original order. Search is accent-, case- and whitespace-insensitive. */
+/** Keeps the original order. Matches code, custom name, or any member's name. */
 export function filterTeams(rows: TeamDeliverablesRow[], filter: TeamFilter): TeamDeliverablesRow[] {
   const needle = normalizeTeamName(filter.search);
   return rows.filter((row) => {
     if (filter.overall !== 'all' && row.overall !== filter.overall) return false;
     if (!needle) return true;
-    return normalizeTeamName(row.team).includes(needle);
+    if (
+      normalizeTeamName(row.team).includes(needle) ||
+      normalizeTeamName(row.code).includes(needle) ||
+      normalizeTeamName(row.name).includes(needle)
+    ) {
+      return true;
+    }
+    return row.members.some((member) => normalizeTeamName(member.name).includes(needle));
   });
 }
 
