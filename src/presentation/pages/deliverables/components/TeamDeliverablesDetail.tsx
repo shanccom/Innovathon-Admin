@@ -84,8 +84,9 @@ export const TeamDeliverablesDetail: React.FC<TeamDeliverablesDetailProps> = ({
             <Icon name="folder" />
           </div>
           <div className="deliverables-detail-heading">
-            <h2 id={TITLE_ID} className="modal-title">{row.team}</h2>
+            <h2 id={TITLE_ID} className="modal-title">{row.code}</h2>
             <div className="modal-subtitle deliverables-detail-sub">
+              {row.name && <span className="deliverables-detail-code">{row.name}</span>}
               <span>Estado general:</span>
               <OverallStatusBadge overall={row.overall} />
             </div>
@@ -102,6 +103,27 @@ export const TeamDeliverablesDetail: React.FC<TeamDeliverablesDetailProps> = ({
         </div>
 
         <div className="modal-body deliverables-detail-body">
+          <section className="deliverables-detail-group" aria-labelledby="deliverables-detail-members">
+            <div className="deliverables-detail-group-head">
+              <h3 id="deliverables-detail-members">Integrantes</h3>
+              <span className="deliverables-detail-members-count">{row.members.length}</span>
+            </div>
+            {row.members.length > 0 ? (
+              <ul className="deliverables-detail-members">
+                {row.members.map((member, index) => (
+                  <li key={`${member.name}-${index}`} className="deliverables-detail-member">
+                    <span className="deliverables-detail-member-name">{member.name}</span>
+                    {member.role && <span className="deliverables-detail-member-role">{member.role}</span>}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="deliverables-detail-members-empty">
+                Sin integrantes registrados en la hoja Integrantes.
+              </p>
+            )}
+          </section>
+
           {deliverables.map((deliverable) => {
             const result = row.deliverables[deliverable.id];
             const headingId = `deliverables-detail-${deliverable.id}`;
