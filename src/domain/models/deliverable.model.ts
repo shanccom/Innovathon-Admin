@@ -99,11 +99,29 @@ export interface TeamDeliverableResult extends DeliverableStatusResult {
   items: MergedDeliverableItem[];
 }
 
+export interface TeamMember {
+  name: string;
+  role: string;
+}
+
+export interface TeamInfo {
+  /** Immutable group code (e.g. "Grupo 1"). */
+  code: string;
+  /** Optional custom team name chosen by members (e.g. "X"). */
+  name: string;
+  members: TeamMember[];
+}
+
 export interface TeamDeliverablesRow {
-  /** Display name as given in the teams list. */
+  /** Immutable group code (e.g. "Grupo 1"). */
+  code: string;
+  /** Optional custom team name (e.g. "X"). Empty when not set. */
+  name: string;
+  /** Primary display label: custom name when set, otherwise code. */
   team: string;
-  /** Normalized join key. */
+  /** Normalized join key (derived from code). */
   teamKey: string;
+  members: TeamMember[];
   overall: TeamOverallStatus;
   deliverables: Record<DeliverableId, TeamDeliverableResult>;
 }
@@ -147,7 +165,7 @@ export type DeliverablesWarning =
 /** Raw deliverables data as served by the backend (no status computed). */
 export interface DeliverablesSnapshot {
   generatedAt: string; // ISO 8601
-  teams: string[];
+  teams: TeamInfo[];
   submissionsByDeliverable: Record<DeliverableId, DeliverableSubmission[]>;
   warnings: DeliverablesWarning[];
 }

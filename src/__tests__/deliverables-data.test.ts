@@ -56,7 +56,10 @@ describe('parseDeliverablesResponse', () => {
   it('parses a valid payload', () => {
     const snapshot = parseDeliverablesResponse(validPayload());
     expect(snapshot.generatedAt).toBe('2026-11-20T10:00:00.000Z');
-    expect(snapshot.teams).toEqual(['Equipo Alfa', 'Equipo Beta']);
+    expect(snapshot.teams).toEqual([
+      { code: 'Equipo Alfa', name: '', members: [] },
+      { code: 'Equipo Beta', name: '', members: [] },
+    ]);
     expect(snapshot.submissionsByDeliverable.lienzos).toHaveLength(1);
     expect(snapshot.submissionsByDeliverable.lienzos[0].files['5-whys']).toEqual(['https://drive.google.com/5-whys']);
     expect(snapshot.submissionsByDeliverable['ficha-tecnica']).toEqual([]);
@@ -110,7 +113,7 @@ describe('parseDeliverablesResponse', () => {
         },
       })
     );
-    expect(snapshot.teams).toEqual(['Alfa']);
+    expect(snapshot.teams).toEqual([{ code: 'Alfa', name: '', members: [] }]);
     const [submission] = snapshot.submissionsByDeliverable.lienzos;
     expect(snapshot.submissionsByDeliverable.lienzos).toHaveLength(1);
     expect(submission.team).toBe('Alfa');
@@ -119,6 +122,30 @@ describe('parseDeliverablesResponse', () => {
     expect(submission.files.hmw).toEqual([]);
     expect(submission.files).not.toHaveProperty('unknownItem');
     expect(Object.keys(submission.files)).toEqual(LIENZOS_ITEMS);
+  });
+
+  it('parses structured teams with code, custom name and members', () => {
+    const snapshot = parseDeliverablesResponse(
+      validPayload({
+        teams: [
+          {
+            code: ' Grupo 1 ',
+            name: ' X ',
+            members: [
+              { name: ' Ana ', role: ' Líder ' },
+              { name: '' },
+            ],
+          },
+        ],
+      })
+    );
+    expect(snapshot.teams).toEqual([
+      {
+        code: 'Grupo 1',
+        name: 'X',
+        members: [{ name: 'Ana', role: 'Líder' }],
+      },
+    ]);
   });
 
   it('keeps valid warnings and drops malformed or unknown ones', () => {
@@ -164,7 +191,10 @@ describe('GetDeliverablesReportUseCase', () => {
   it('builds the report and summary from the snapshot', async () => {
     const snapshot: DeliverablesSnapshot = {
       generatedAt: '2026-11-20T10:00:00.000Z',
-      teams: ['Equipo Alfa', 'Equipo Beta'],
+      teams: [
+        { code: 'Equipo Alfa', name: '', members: [] },
+        { code: 'Equipo Beta', name: '', members: [] },
+      ],
       submissionsByDeliverable: {
         lienzos: [
           { team: 'equipo alfa', submittedAt: '2026-11-19T09:00:00.000Z', files: lienzosFiles(5) },

@@ -6,6 +6,8 @@ import {
   type DeliverableSubmission,
   type DeliverablesSnapshot,
   type DeliverablesWarning,
+  type TeamInfo,
+  type TeamMember,
 } from '../../domain/models/deliverable.model';
 import { DeliverablesRepository } from '../../domain/repositories/deliverables.repository';
 import { fetchViaJsonp } from '../api/jsonp.client';
@@ -29,11 +31,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function parseTeams(raw: unknown[]): string[] {
-  return raw
-    .filter((team): team is string => typeof team === 'string')
-    .map((team) => team.trim())
-    .filter((team) => team.length > 0);
+function parseMembers(raw: unknown): TeamMember[] {
+  if (!Array.isArray(raw)) return [];
+  const members: TeamMember[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue;
+    const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+    const role = typeof entry.role === 'string' ? entry.role.trim() : '';
+    if (!name) continue;
+    members.push({ name, role });
+  }
+  return members;
+}
+
+function parseTeams(raw: unknown[]): TeamInfo[] {
+  const teams: TeamInfo[] = [];
+  for (const entry of raw) {
+    if (typeof entry === 'string') {
+      const code = entry.trim();
+      if (code) teams.push({ code, name: '', members: [] });
+      continue;
+    }
+    if (!isRecord(entry) || typeof entry.code !== 'string') continue;
+    const code = entry.code.trim();
+    if (!code) continue;
+    const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+    teams.push({ code, name, members: parseMembers(entry.members) });
+  }
+  return teams;
 }
 
 function parseUrls(raw: unknown): string[] {

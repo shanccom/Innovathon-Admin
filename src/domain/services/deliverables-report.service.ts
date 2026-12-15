@@ -14,6 +14,7 @@ import {
   type TeamDeliverablesReport,
   type TeamDeliverablesRow,
   type TeamDeliverablesSummary,
+  type TeamInfo,
   type UnmatchedSubmission,
 } from '../models/deliverable.model';
 
@@ -75,21 +76,71 @@ export function computeDeliverableStatus(
   return { status, uploaded, total };
 }
 
+function toTeamInfo(entry: TeamInfo | string): TeamInfo {
+  if (typeof entry === 'string') {
+    return { code: entry.trim(), name: '', members: [] };
+  }
+  return {
+    code: String(entry.code ?? '').trim(),
+    name: String(entry.name ?? '').trim(),
+    members: Array.isArray(entry.members) ? entry.members : [],
+  };
+}
+
 /**
- * Builds the per-team report. Teams are joined by normalized name while keeping
- * the original display name from `teams`. Submissions whose team does not match
- * any known team are returned in `unmatched` instead of being dropped.
+ * Resolves a submission's `team` string against known teams:
+ * 1) exact match on `code`, 2) prefix before `—` / `–` / ` - ` matching `code`,
+ * 3) unique exact match on custom `name`.
+ */
+function resolveSubmissionTeamKey(
+  rawTeam: string,
+  byCode: Map<string, string>,
+  byName: Map<string, string>,
+): string | null {
+  const fullKey = normalizeTeamName(rawTeam);
+  if (!fullKey) return null;
+  if (byCode.has(fullKey)) return byCode.get(fullKey)!;
+
+  const prefixMatch = rawTeam.split(/\s*[—–]\s*|\s+-\s+/)[0];
+  const prefixKey = normalizeTeamName(prefixMatch);
+  if (prefixKey && byCode.has(prefixKey)) return byCode.get(prefixKey)!;
+
+  return byName.get(fullKey) ?? null;
+}
+
+/**
+ * Builds the per-team report. Teams are joined primarily by immutable `code`
+ * (including composite Form labels like `Grupo 1 — X`), with fallback to unique
+ * custom `name`. Unrecognized submissions are returned in `unmatched`.
  */
 export function buildTeamDeliverablesReport(
-  teams: string[],
+  teams: Array<TeamInfo | string>,
   submissionsByDeliverable: Partial<Record<DeliverableId, DeliverableSubmission[]>>,
   deliverables: DeliverableConfig[] = DELIVERABLES,
 ): TeamDeliverablesReport {
-  const knownTeams = new Map<string, string>();
-  for (const team of teams) {
-    const key = normalizeTeamName(team);
-    if (key && !knownTeams.has(key)) knownTeams.set(key, team.trim());
+  const knownTeams = new Map<string, TeamInfo>();
+  const byCode = new Map<string, string>();
+  const nameCounts = new Map<string, number>();
+  const nameToKey = new Map<string, string>();
+
+  for (const raw of teams) {
+    const info = toTeamInfo(raw);
+    const key = normalizeTeamName(info.code);
+    if (!key || knownTeams.has(key)) continue;
+    knownTeams.set(key, info);
+    byCode.set(key, key);
+
+    const nameKey = normalizeTeamName(info.name);
+    if (nameKey && nameKey !== key) {
+      nameCounts.set(nameKey, (nameCounts.get(nameKey) ?? 0) + 1);
+      nameToKey.set(nameKey, key);
+    }
   }
+
+  const byName = new Map<string, string>();
+  nameToKey.forEach((teamKey, nameKey) => {
+    if (nameCounts.get(nameKey) === 1) byName.set(nameKey, teamKey);
+  });
 
   const unmatched: UnmatchedSubmission[] = [];
   // deliverableId -> teamKey -> submissions
@@ -99,8 +150,8 @@ export function buildTeamDeliverablesReport(
     const byTeam = new Map<string, DeliverableSubmission[]>();
     grouped.set(deliverable.id, byTeam);
     for (const submission of submissionsByDeliverable[deliverable.id] ?? []) {
-      const key = normalizeTeamName(submission.team);
-      if (!knownTeams.has(key)) {
+      const key = resolveSubmissionTeamKey(submission.team, byCode, byName);
+      if (!key) {
         unmatched.push({ deliverableId: deliverable.id, submission });
         continue;
       }
@@ -111,7 +162,7 @@ export function buildTeamDeliverablesReport(
   }
 
   const rows: TeamDeliverablesRow[] = [];
-  knownTeams.forEach((displayName, teamKey) => {
+  knownTeams.forEach((info, teamKey) => {
     const results = {} as Record<DeliverableId, TeamDeliverableResult>;
     let allSent = deliverables.length > 0;
 
@@ -124,8 +175,11 @@ export function buildTeamDeliverablesReport(
     }
 
     rows.push({
-      team: displayName,
+      code: info.code,
+      name: info.name,
+      team: info.name || info.code,
       teamKey,
+      members: info.members,
       overall: allSent ? 'complete' : 'incomplete',
       deliverables: results,
     });
