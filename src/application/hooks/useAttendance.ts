@@ -98,6 +98,36 @@ export function buildFromMatrix(matrix: AttendanceMatrix): {
   return { sessions, allRecords };
 }
 
+/**
+ * Cuenta marcas reales de asistencia ('present') sin duplicar por clave (código vs DNI)
+ * ni contabilizar registros 'absent'.
+ */
+export function countTotalAttendanceMarks(
+  allRecords: AttendanceSessionMap,
+  participants: Participant[] = []
+): number {
+  if (participants.length > 0) {
+    return Object.values(allRecords).reduce((total, sessionMap) => {
+      if (!sessionMap) return total;
+      const presentInSession = participants.filter((p) => {
+        const keyCod = normalizeAttendanceCode(p.codigo);
+        const keyDni = normalizeAttendanceCode(p.dni);
+        return (
+          (keyCod && sessionMap[keyCod]?.status === 'present') ||
+          (keyDni && sessionMap[keyDni]?.status === 'present')
+        );
+      }).length;
+      return total + presentInSession;
+    }, 0);
+  }
+
+  return Object.values(allRecords).reduce((total, sessionMap) => {
+    if (!sessionMap) return total;
+    const presentKeys = Object.values(sessionMap).filter((rec) => rec?.status === 'present').length;
+    return total + presentKeys;
+  }, 0);
+}
+
 export function useAttendance(_participants: Participant[] = [], initialSessionId?: string) {
   const [sessions, setSessions] = useState<AttendanceSession[]>(() => manageAttendanceUseCase.getSessions());
   const [activeSessionId, setActiveSessionId] = useState<string>(() => {
@@ -117,23 +147,37 @@ export function useAttendance(_participants: Participant[] = [], initialSessionI
     allRecordsRef.current = allRecords;
   }, [allRecords]);
   const inFlightSubmissions = useRef<Set<string>>(new Set());
+  // Solo conserva marcas manuales recién enviadas en esta sesión (evita que caché vieja de localStorage
+  // resucite asistencias borradas en Google Sheets)
+  const recentSessionMarks = useRef<Record<string, Record<string, { record: AttendanceRecord; createdAt: number }>>>({});
 
   const applyMatrix = useCallback((matrix: AttendanceMatrix) => {
     const { sessions: nextSessions, allRecords: nextRecords } = buildFromMatrix(matrix);
-    setSessions(nextSessions);
-    // Combina los registros de Sheets con cualquier marca local manual de respaldo
-    setAllRecords((prev) => {
-      const merged: AttendanceSessionMap = { ...nextRecords };
-      Object.keys(prev).forEach((sId) => {
-        if (!merged[sId]) merged[sId] = {};
-        Object.keys(prev[sId] || {}).forEach((pKey) => {
-          if (prev[sId][pKey]?.status === 'present' && !merged[sId][pKey]) {
-            merged[sId][pKey] = prev[sId][pKey];
-          }
-        });
-      });
-      return merged;
+    const nowMs = Date.now();
+    const merged: AttendanceSessionMap = {};
+
+    nextSessions.forEach((s) => {
+      merged[s.id] = { ...(nextRecords[s.id] || {}) };
     });
+
+    // Conservar temporalmente marcas manuales recientes (< 30s) mientras Google Forms propaga a Sheets
+    Object.keys(recentSessionMarks.current).forEach((sId) => {
+      if (!merged[sId]) merged[sId] = {};
+      const sessionRecent = recentSessionMarks.current[sId];
+      Object.keys(sessionRecent).forEach((pKey) => {
+        const entry = sessionRecent[pKey];
+        if (nowMs - entry.createdAt > 30000) {
+          delete sessionRecent[pKey];
+          return;
+        }
+        if (entry.record.status === 'present' && !merged[sId][pKey]) {
+          merged[sId][pKey] = entry.record;
+        }
+      });
+    });
+
+    setSessions(nextSessions);
+    setAllRecords(merged);
     setActiveSessionId((prev) =>
       nextSessions.some((s) => s.id === prev) ? prev : nextSessions[0]?.id || prev
     );
@@ -169,6 +213,18 @@ export function useAttendance(_participants: Participant[] = [], initialSessionI
       const nextRecord: AttendanceRecord = { status: nextStatus, timestamp: now };
 
       manageAttendanceUseCase.toggle(sessionId, cleanCode);
+
+      if (!recentSessionMarks.current[sessionId]) {
+        recentSessionMarks.current[sessionId] = {};
+      }
+      if (nextStatus === 'present') {
+        const entry = { record: nextRecord, createdAt: Date.now() };
+        recentSessionMarks.current[sessionId][cleanCode] = entry;
+        if (cleanDni) recentSessionMarks.current[sessionId][cleanDni] = entry;
+      } else {
+        delete recentSessionMarks.current[sessionId][cleanCode];
+        if (cleanDni) delete recentSessionMarks.current[sessionId][cleanDni];
+      }
 
       setAllRecords((prev) => {
         const session = { ...(prev[sessionId] || {}) };

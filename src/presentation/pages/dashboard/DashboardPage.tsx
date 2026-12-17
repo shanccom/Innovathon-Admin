@@ -2,7 +2,7 @@ import React, { useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { DEMO_STATS, MODULES_INFO } from '../../../infrastructure/state/demo-state';
 import { useParticipants } from '../../../application/hooks/useParticipants';
-import { useAttendance } from '../../../application/hooks/useAttendance';
+import { useAttendance, countTotalAttendanceMarks } from '../../../application/hooks/useAttendance';
 import { useConfig } from '../../../application/hooks/useConfig';
 import { Icon } from '../../components/common/Icon';
 
@@ -18,12 +18,8 @@ export const DashboardPage: React.FC = () => {
   const { config, getSpreadsheetUrl } = useConfig();
 
   const totalAttendanceMarks = useMemo(
-    () =>
-      Object.values(allRecords).reduce(
-        (acc, sessionRecords) => acc + Object.keys(sessionRecords).length,
-        0
-      ),
-    [allRecords]
+    () => countTotalAttendanceMarks(allRecords, participants),
+    [allRecords, participants]
   );
 
   useEffect(() => {

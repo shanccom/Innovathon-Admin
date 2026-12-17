@@ -1,15 +1,22 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { LocalStorageAttendanceRepository } from '../infrastructure/repositories/local-storage-attendance.repository';
 import { ManageAttendanceUseCase } from '../application/use-cases/manage-attendance.use-case';
-import { normalizeAttendanceCode, buildFromMatrix } from '../application/hooks/useAttendance';
+import {
+  normalizeAttendanceCode,
+  buildFromMatrix,
+  countTotalAttendanceMarks,
+} from '../application/hooks/useAttendance';
 import {
   DEFAULT_ATTENDANCE_SESSIONS,
   MIN_ATTENDANCE_FOR_CERTIFICATE,
   saveCustomFormUrl,
+  clearCustomFormUrl,
+  hasCustomFormUrl,
   getEffectiveFormUrl,
   getCustomFormUrls,
   submitManualAttendanceToForm,
 } from '../infrastructure/config/attendance-forms.config';
+import { buildQrFilename } from '../infrastructure/utils/qr-poster-exporter';
 
 function createStorageMock() {
   let store: Record<string, string> = {};
@@ -57,6 +64,12 @@ describe('Attendance Module - 6 Sessions & Contingency Workflow', () => {
 
       expect(getCustomFormUrls()[session.id]).toBe(customUrl);
       expect(getEffectiveFormUrl(session)).toBe(customUrl);
+      expect(hasCustomFormUrl(session)).toBe(true);
+
+      clearCustomFormUrl(session.id);
+      expect(hasCustomFormUrl(session)).toBe(false);
+      expect(getEffectiveFormUrl(session)).toBe(session.defaultFormUrl);
+      expect(buildQrFilename(session.id)).toBe('QR_Innovathon_dia-1-manana.png');
     });
   });
 
@@ -109,6 +122,25 @@ describe('Attendance Module - 6 Sessions & Contingency Workflow', () => {
       ]);
       expect(sessions.some((s) => s.id === 'col_9' || s.name === 'col_9')).toBe(false);
       expect(allRecords['dia-1-manana']['IM-2026-0001']?.status).toBe('present');
+    });
+
+    it('should count only present marks without duplicating code and dni keys', () => {
+      const allRecords = {
+        'dia-1-manana': {
+          'IM-2026-0001': { status: 'present' as const, timestamp: '09:00' },
+          '72859994': { status: 'present' as const, timestamp: '09:00' },
+          'IM-2026-0002': { status: 'absent' as const, timestamp: '09:05' },
+        },
+        'dia-1-tarde': {
+          'IM-2026-0001': { status: 'present' as const, timestamp: '14:30' },
+        },
+      };
+      const participants = [
+        { id: '1', codigo: 'IM-2026-0001', dni: '72859994', nombre: 'A', correo: '', equipo: '', rol: '', celular: '', estado: '', raw: {} },
+        { id: '2', codigo: 'IM-2026-0002', dni: '72580202', nombre: 'B', correo: '', equipo: '', rol: '', celular: '', estado: '', raw: {} },
+      ];
+
+      expect(countTotalAttendanceMarks(allRecords, participants)).toBe(2);
     });
   });
 

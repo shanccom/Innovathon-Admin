@@ -118,6 +118,23 @@ export function saveCustomFormUrl(sessionId: string, url: string): void {
   }
 }
 
+export function clearCustomFormUrl(sessionId: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const current = getCustomFormUrls();
+      delete current[sessionId];
+      localStorage.setItem(STORAGE_KEY_CUSTOM_URLS, JSON.stringify(current));
+    }
+  } catch (e) {
+    console.error('Error clearing custom form URL:', e);
+  }
+}
+
+export function hasCustomFormUrl(session: AttendanceSessionConfig): boolean {
+  const customUrls = getCustomFormUrls();
+  return Boolean(customUrls[session.id] || customUrls[session.name]);
+}
+
 export function getEffectiveFormUrl(session: AttendanceSessionConfig): string {
   const customUrls = getCustomFormUrls();
   return customUrls[session.id] || customUrls[session.name] || session.defaultFormUrl;

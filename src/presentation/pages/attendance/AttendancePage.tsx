@@ -65,7 +65,11 @@ export const AttendancePage: React.FC = () => {
 
       if (!matchesSearch) return false;
 
-      const isPresent = records[normalizeAttendanceCode(p.codigo)]?.status === 'present';
+      const keyCod = normalizeAttendanceCode(p.codigo);
+      const keyDni = normalizeAttendanceCode(p.dni);
+      const isPresent =
+        records[keyCod]?.status === 'present' ||
+        (Boolean(keyDni) && records[keyDni]?.status === 'present');
       if (statusFilter === 'present') return isPresent;
       if (statusFilter === 'pending') return !isPresent;
       return true;
@@ -98,7 +102,14 @@ export const AttendancePage: React.FC = () => {
   }, [safePage, totalPages]);
 
   const presentCount = useMemo(() => {
-    return participants.filter((p) => records[normalizeAttendanceCode(p.codigo)]?.status === 'present').length;
+    return participants.filter((p) => {
+      const keyCod = normalizeAttendanceCode(p.codigo);
+      const keyDni = normalizeAttendanceCode(p.dni);
+      return (
+        records[keyCod]?.status === 'present' ||
+        (Boolean(keyDni) && records[keyDni]?.status === 'present')
+      );
+    }).length;
   }, [participants, records]);
 
   const totalCount = participants.length;
@@ -142,7 +153,7 @@ export const AttendancePage: React.FC = () => {
             }}
             title="Proyectar código QR oficial en el ecran del auditorio para escaneo de participantes"
           >
-            <Icon name="scan" size={16} />
+            <Icon name="qrCode" size={16} />
             <span>Proyectar QR</span>
           </button>
 
