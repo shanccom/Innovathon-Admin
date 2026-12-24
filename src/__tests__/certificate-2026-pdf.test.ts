@@ -1,0 +1,247 @@
+import { describe, expect, it, vi } from 'vitest';
+
+const sources = import.meta.glob<string>('../../apps-script/certificates-2026/*.gs', {
+  eager: true, query: '?raw', import: 'default',
+});
+
+const groups = [
+  ['Participantes', ['Participante', 'PrimerPuesto', 'SegundoPuesto', 'TercerPuesto'], ['participante', 'primer_puesto', 'segundo_puesto', 'tercer_puesto']],
+  ['Organizacion', ['Coordinador', 'Director', 'Organizador', 'Voluntario'], ['coordinador', 'director', 'organizador', 'voluntario']],
+  ['Mentores-Jurados-Ponentes', ['Jurado', 'Mentor', 'Ponente'], ['jurado', 'mentor', 'ponente']],
+] as const;
+type Cell = string | boolean | number;
+const headers = ['ID CERTIFICADO', 'NOMBRE COMPLETO', 'ROL', 'ÁREA', 'GENERAR PDF', 'ESTADO PDF', 'URL PDF'];
+const person = (role = 'Mentor', area = '', id = 'A-1'): Cell[] => [id, 'María Núñez', role, area, true, '', ''];
+const iterator = <T>(items: readonly T[]) => {
+  let i = 0;
+  return { hasNext: () => i < items.length, next: () => items[i++] };
+};
+
+function fixture(rows = [person()]) {
+  const matrix: Cell[][] = [[...headers], ...rows];
+  const settings: Record<string, string> = {
+    ROSTER_SHEET_NAME: 'Padrón', OUTPUT_ROOT_FOLDER_ID: 'root', TEMP_FOLDER_ID: 'temp',
+    PARTICIPANTS_DECK_ID: 'deck-0', ORGANIZATION_DECK_ID: 'deck-1', GUESTS_DECK_ID: 'deck-2',
+  };
+  const alerts: string[] = [];
+  const writes = vi.fn((r: number, c: number, value: string) => { matrix[r - 1][c - 1] = value; });
+  const sheet = {
+    getDataRange: () => ({ getValues: () => matrix.map(row => [...row]) }),
+    getRange: (row: number, col: number) => ({ setValue: (value: string) => writes(row, col, value) }),
+  };
+  const pdfs: { folder: string; name: string; text: string; pages: number; getName(): string; getUrl(): string; getMimeType(): string; getDescription(): string }[] = [];
+  const children = new Map<string, string[]>();
+  const decks = new Map<string, { note: string; text: string }[]>();
+  const removed = vi.fn();
+  const temporary = new Map<string, { getId(): string; setTrashed(value: boolean): void; isTrashed(): boolean }>();
+  const copies = vi.fn((id: string) => {
+    const copyId = 'copy-' + id;
+    decks.set(copyId, decks.get(id)!.map(slide => ({ ...slide })));
+    let trashed = false;
+    const copy = {
+      getId: () => copyId,
+      setTrashed: (value: boolean) => { removed(value); trashed = value; },
+      isTrashed: () => trashed,
+      getAs: () => ({
+        setName: (name: string) => ({
+          name, text: decks.get(copyId)![0].text, pages: decks.get(copyId)!.length,
+        }),
+      }),
+    };
+    temporary.set(copyId, copy);
+    return copy;
+  });
+  children.set('root', groups.map(group => group[0]));
+  groups.forEach(([group, names, notes], index) => {
+    children.set(group, [...names]);
+    // Reverse page order to make positional selection fail.
+    decks.set(`deck-${index}`, [...notes].reverse().map(note => ({ note, text: '{{NOMBRE}}' })));
+  });
+  const folder = (id: string) => ({
+    getId: () => id,
+    getFoldersByName: (name: string): ReturnType<typeof iterator<{ getId(): string }>> =>
+      iterator((children.get(id) || []).filter(child => child === name).map(folder)),
+    getFiles: () => id === 'temp'
+      ? iterator([...temporary.values()].filter(file => !file.isTrashed()))
+      : iterator(pdfs.filter(file => file.folder === id)),
+    createFile: (blob: { name: string; text: string; pages: number }) => {
+      let description = '';
+      const pdf = {
+        ...blob, folder: id, getName: () => blob.name, getMimeType: () => 'application/pdf',
+        getUrl: () => `https://drive.google.com/${id}/${blob.name}`,
+        getDescription: () => description,
+        setDescription: (value: string) => { description = value; },
+      };
+      pdfs.push(pdf);
+      return pdf;
+    },
+  });
+  const release = vi.fn();
+  const acquire = vi.fn(() => true);
+  const services = {
+    PropertiesService: { getScriptProperties: () => ({
+      getProperty: (key: string) => settings[key],
+      getProperties: () => ({ ...settings }),
+      setProperty: (key: string, value: string) => { settings[key] = value; },
+      deleteProperty: (key: string) => { delete settings[key]; },
+    }) },
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => ({ getSheetByName: (name: string) => name === 'Padrón' ? sheet : null }),
+      getUi: () => ({ alert: (message: string) => alerts.push(message) }), flush: vi.fn(),
+    },
+    LockService: { getScriptLock: () => ({ tryLock: acquire, releaseLock: release }) },
+    DriveApp: { getFolderById: folder, getFileById: (id: string) => temporary.get(id) || ({ makeCopy: () => copies(id) }) },
+    SlidesApp: {
+      PageElementType: { SHAPE: 'shape', GROUP: 'group' },
+      openById: (id: string) => ({
+        saveAndClose: vi.fn(),
+        getSlides: () => decks.get(id)!.map((slide, i) => ({
+          getObjectId: () => `page-${i}`,
+          getNotesPage: () => ({ getSpeakerNotesShape: () => ({ getText: () => ({ asString: () => slide.note }) }) }),
+          getPageElements: () => [{ getPageElementType: () => 'shape', asShape: () => ({ getText: () => ({ asString: () => slide.text }) }) }],
+          replaceAllText: (token: string, value: string) => {
+            const parts = slide.text.split(token);
+            slide.text = parts.join(value);
+            return parts.length - 1;
+          },
+          remove: () => decks.get(id)!.splice(decks.get(id)!.indexOf(slide), 1),
+        })),
+      }),
+    },
+  };
+  function run(action = 'generateBatch') {
+    return new Function(...Object.keys(services), `${Object.values(sources).join('\n')}\nreturn ${action}();`)(...Object.values(services));
+  }
+  return { run, matrix, settings, alerts, writes, pdfs, children, decks, copies, removed, acquire, release, temporary };
+}
+
+describe('Certificates 2026 bound menu actions', () => {
+  it('writes one PDF and records its exact destination, with no duplicate on repeat', () => {
+    const f = fixture();
+    expect(f.run()).toMatchObject({ generated: 1, recovered: 0, errors: [] });
+    expect(f.pdfs).toMatchObject([{ folder: 'Mentor', name: 'Certificado - a-1.pdf', text: 'María Núñez', pages: 1 }]);
+    expect(f.matrix[1].slice(5)).toEqual(['Generado', f.pdfs[0].getUrl()]);
+    expect(f.removed).toHaveBeenCalledWith(true);
+    expect(f.run()).toMatchObject({ generated: 0, skipped: 1, errors: [] });
+    expect(f.pdfs).toHaveLength(1);
+  });
+
+  it('previews without writes and generates all 11 roles and placements independently of slide order', () => {
+    const cases = [
+      ['Participante', '', 'Participante'],
+      ['Ganador', 'Primer puesto', 'PrimerPuesto'],
+      ['Ganador', 'Segundo puesto', 'SegundoPuesto'],
+      ['Ganador', 'Tercer puesto', 'TercerPuesto'],
+      ['Coordinador', 'Marketing', 'Coordinador'],
+      ['Director', 'Logística', 'Director'],
+      ['Organizador', 'Directiva', 'Organizador'],
+      ['Voluntario', 'Alianzas', 'Voluntario'],
+      ['Jurado', '', 'Jurado'],
+      ['Mentor', '', 'Mentor'],
+      ['Ponente', '', 'Ponente'],
+    ];
+    const f = fixture(cases.map(([role, area], i) => person(role, area, 'row-' + i)));
+    expect(f.run('validateBatch')).toEqual({ selected: 11, errors: [] });
+    expect(f.copies).not.toHaveBeenCalled();
+    expect(f.writes).not.toHaveBeenCalled();
+    expect(f.run()).toMatchObject({ generated: 11, errors: [] });
+    expect(f.pdfs.map(pdf => [pdf.folder, pdf.text, pdf.pages])).toEqual(cases.map(([, , folder]) => [folder, 'María Núñez', 1]));
+    expect(f.matrix.slice(1).map(row => row.slice(5))).toEqual(f.pdfs.map(pdf => ['Generado', pdf.getUrl()]));
+  });
+
+  it.each(['missing placement', 'rank used as role', 'duplicate ID', 'missing folder', 'duplicate folder', 'duplicate slide', 'no name field', 'duplicate name field'])(
+    'rejects the whole batch with no writes or copies: %s', problem => {
+      const f = fixture([person(), person('Ganador', 'Primer puesto', 'other')]);
+      if (problem === 'missing placement') f.matrix[2][3] = '';
+      if (problem === 'rank used as role') f.matrix[2][2] = 'primer_puesto';
+      if (problem === 'duplicate ID') f.matrix[2][0] = 'a-1';
+      if (problem === 'missing folder') f.children.set('Participantes', []);
+      if (problem === 'duplicate folder') f.children.get('Participantes')!.push('PrimerPuesto');
+      if (problem === 'duplicate slide') f.decks.get('deck-0')!.push({ note: 'primer_puesto', text: '{{NOMBRE}}' });
+      if (problem === 'no name field') f.decks.get('deck-0')!.find(slide => slide.note === 'primer_puesto')!.text = 'No name';
+      if (problem === 'duplicate name field') f.decks.get('deck-0')!.find(slide => slide.note === 'primer_puesto')!.text = '{{NOMBRE}} {{NOMBRE}}';
+      expect(f.run()).toMatchObject({ generated: 0, errors: [expect.any(String)] });
+      expect(f.copies).not.toHaveBeenCalled();
+      expect(f.writes).not.toHaveBeenCalled();
+      expect(f.pdfs).toHaveLength(0);
+    },
+  );
+
+  it('recovers a Drive PDF after a roster write failure without rendering again', () => {
+    const f = fixture();
+    f.writes.mockImplementationOnce(() => { throw new Error('Unavailable'); });
+    expect(f.run()).toMatchObject({ generated: 0, recovered: 0, errors: ['a-1: Unavailable'] });
+    expect(f.pdfs).toHaveLength(1);
+    expect(f.matrix[1].slice(5)).toEqual(['', '']);
+    expect(f.run()).toMatchObject({ generated: 0, recovered: 1, errors: [] });
+    expect(f.copies).toHaveBeenCalledOnce();
+    expect(f.matrix[1].slice(5)).toEqual(['Generado', f.pdfs[0].getUrl()]);
+  });
+
+  it('does not start a second generation while the lock is held', () => {
+    const f = fixture();
+    f.acquire.mockReturnValue(false);
+    expect(f.run()).toMatchObject({ generated: 0, errors: ['Another certificate batch is running.'] });
+    expect(f.release).not.toHaveBeenCalled();
+    expect(f.copies).not.toHaveBeenCalled();
+    expect(f.writes).not.toHaveBeenCalled();
+  });
+
+  it('rejects a boolean stable ID before any write or copy', () => {
+    const f = fixture();
+    f.matrix[1][0] = true;
+    const before = JSON.stringify(f.matrix);
+    const errors = ['Missing or invalid certificate ID at row 2.'];
+    expect(f.run('validateBatch')).toEqual({ selected: 0, errors });
+    expect(f.run()).toMatchObject({ generated: 0, errors });
+    expect(JSON.stringify(f.matrix)).toBe(before);
+    expect(f.writes).not.toHaveBeenCalled();
+    expect(f.copies).not.toHaveBeenCalled();
+  });
+
+  it('rejects numeric IDs but preserves leading zeros in text IDs', () => {
+    const f = fixture();
+    f.matrix[1][0] = 123;
+    expect(f.run('validateBatch')).toEqual({
+      selected: 0, errors: ['Missing or invalid certificate ID at row 2.'],
+    });
+    expect(f.pdfs).toHaveLength(0);
+    f.matrix[1][0] = '001';
+    expect(f.run()).toMatchObject({ generated: 1, errors: [] });
+    expect(f.pdfs).toMatchObject([{ name: 'Certificado - 001.pdf' }]);
+  });
+
+  it('does not recover a same-name PDF without an issuance stamp', () => {
+    const f = fixture();
+    f.writes.mockImplementationOnce(() => { throw new Error('URL unavailable'); });
+    expect(f.run()).toMatchObject({ errors: ['a-1: URL unavailable'] });
+    vi.spyOn(f.pdfs[0], 'getDescription').mockReturnValue('');
+    expect(f.run()).toMatchObject({
+      generated: 0, recovered: 0, errors: ['Conflicting output for certificate a-1.'],
+    });
+    expect(f.matrix[1].slice(5)).toEqual(['', '']);
+    expect(f.pdfs).toHaveLength(1);
+  });
+
+  it('does not link a stale PDF after a recipient name correction between runs', () => {
+    const f = fixture();
+    f.writes.mockImplementationOnce(() => { throw new Error('URL unavailable'); });
+    expect(f.run()).toMatchObject({ errors: ['a-1: URL unavailable'] });
+    f.matrix[1][1] = 'María Núñez Rojas';
+    expect(f.run()).toMatchObject({ generated: 0, recovered: 0, errors: ['Conflicting output for certificate a-1.'] });
+    expect(f.matrix[1].slice(5)).toEqual(['', '']);
+    expect(f.pdfs).toMatchObject([{ text: 'María Núñez' }]);
+    expect(f.copies).toHaveBeenCalledOnce();
+  });
+
+  it('cleans its orphaned temporary copy on rerun without creating another PDF', () => {
+    const f = fixture();
+    f.removed.mockImplementationOnce(() => { throw new Error('trash unavailable'); });
+    expect(f.run()).toMatchObject({ generated: 1, warnings: [expect.stringContaining('trash unavailable')] });
+    expect(f.temporary.get('copy-deck-2')?.isTrashed()).toBe(false);
+    expect(f.run()).toMatchObject({ generated: 0, skipped: 1, errors: [], warnings: [] });
+    expect(f.temporary.get('copy-deck-2')?.isTrashed()).toBe(true);
+    expect(f.copies).toHaveBeenCalledOnce();
+    expect(f.pdfs).toHaveLength(1);
+  });
+});
