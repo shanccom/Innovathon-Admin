@@ -1,5 +1,5 @@
 // Set this once after deploying the 2026 project. Vite and Vercel import the same handler.
-const CERTIFICATES_2026_EXEC_URL = '';
+const CERTIFICATES_2026_EXEC_URL = 'https://script.google.com/macros/s/AKfycbzCKbIL2msW8EFTjWyA1v_ruX4HbDgaklMtHsnEA_wdKhGuFtIfCAlTlJ8xC_WOJvaJ/exec';
 
 function failure(status, error) {
   return { status, body: { ok: false, error } };

@@ -1,9 +1,27 @@
 import { expect, it, vi } from 'vitest';
-import { forwardCertificates } from '../api/certificates.js';
+import certificates, { forwardCertificates } from '../api/certificates.js';
 
 const endpoint = 'https://script.google.com/macros/s/new-deployment/exec';
 const request = (body = { action: 'list' }) => ({
   method: 'POST', headers: { authorization: 'Bearer a.b.c' }, body,
+});
+
+it('routes the deployed handler to the configured 2026 web app without any network access', async () => {
+  const result = { ok: true, data: { rows: [] } };
+  const upstream = vi.fn(async () => ({ ok: true, json: async () => result }));
+  vi.stubGlobal('fetch', upstream);
+  const res = { setHeader: vi.fn(), end: vi.fn() };
+  try {
+    await certificates(request(), res);
+    expect(upstream).toHaveBeenCalledExactlyOnceWith(
+      'https://script.google.com/macros/s/AKfycbzCKbIL2msW8EFTjWyA1v_ruX4HbDgaklMtHsnEA_wdKhGuFtIfCAlTlJ8xC_WOJvaJ/exec',
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(res.statusCode).toBe(200);
+    expect(res.end).toHaveBeenCalledWith(JSON.stringify(result));
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('does not send credentials to an unconfigured or invalid deployment or accept GET', async () => {
