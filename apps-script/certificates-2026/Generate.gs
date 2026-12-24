@@ -1,9 +1,12 @@
-function buildCertificatePlan_() {
+function buildCertificatePlan_(webRequest) {
   const properties = PropertiesService.getScriptProperties();
   const sheetName = requiredProperty_(properties, 'ROSTER_SHEET_NAME');
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(sheetName);
+  const sheet = webRequest ? webRequest.sheet : SpreadsheetApp.getActiveSpreadsheet().getSheetByName(sheetName);
   if (!sheet) throw new Error(`Roster tab not found: ${sheetName}.`);
-  const roster = readCertificateRoster_(sheet);
+  const roster = readCertificateRoster_(sheet, webRequest && webRequest.ids);
+  if (webRequest && roster.selected.length !== webRequest.ids.length) {
+    throw new Error('SELECTION_CHANGED');
+  }
   const { routes, tempFolder } = loadCertificateConfig_(properties);
   const jobs = roster.selected.map(entry => {
     const label = certificateLabel_(entry);
@@ -102,11 +105,11 @@ function renderCertificatePdf_(job, tempFolder, properties, warnings) {
   }
 }
 
-function runCertificateBatch_(report) {
+function runCertificateBatch_(report, webRequest) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(0)) throw new Error('Another certificate batch is running.');
   try {
-    const { sheet, tempFolder, properties, jobs } = buildCertificatePlan_();
+    const { sheet, tempFolder, properties, jobs } = buildCertificatePlan_(webRequest);
     report.selected = jobs.length;
     cleanPreviousCopies_(tempFolder, properties, report.warnings);
     for (const job of jobs) {

@@ -1,5 +1,18 @@
 import { defineConfig, Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import certificates from './api/certificates.js';
+
+function certificatesApi(): Plugin {
+  return {
+    name: 'certificates-2026-api',
+    configureServer(server) {
+      server.middlewares.use('/api/certificates', certificates);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use('/api/certificates', certificates);
+    },
+  };
+}
 
 /**
  * Permite que index.html en la raíz del repositorio se mantenga compilado para GitHub Pages
@@ -30,7 +43,7 @@ function htmlEntryPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), htmlEntryPlugin()],
+  plugins: [react(), htmlEntryPlugin(), certificatesApi()],
   resolve: {
     dedupe: ['react', 'react-dom'],
   },

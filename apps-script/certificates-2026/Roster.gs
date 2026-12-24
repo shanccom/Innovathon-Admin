@@ -2,7 +2,7 @@ function rosterValue_(value) {
   return String(value == null ? '' : value).trim().normalize('NFC');
 }
 
-function readCertificateRoster_(sheet) {
+function readCertificateRoster_(sheet, requestedIds) {
   const [headers = [], ...rows] = sheet.getDataRange().getValues();
   const columns = {};
   for (const name of ['ID CERTIFICADO', 'NOMBRE COMPLETO', 'ROL', 'ÁREA', 'GENERAR PDF', 'ESTADO PDF', 'URL PDF']) {
@@ -26,7 +26,7 @@ function readCertificateRoster_(sheet) {
       if (byId.has(id)) throw new Error(`Duplicate certificate ID at row ${entry.row}: ${id}.`);
       byId.set(id, entry);
     }
-    if (entry.marked) {
+    if (entry.marked && (!requestedIds || requestedIds.includes(id))) {
       if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) throw new Error(`Missing or invalid certificate ID at row ${entry.row}.`);
       if (!entry.name || entry.name.includes('{{NOMBRE}}')) throw new Error(`Missing or invalid recipient name at row ${entry.row}.`);
       selected.push(entry);
@@ -46,7 +46,7 @@ function certificateLabel_(entry) {
 }
 
 function recordCertificate_(sheet, entry, url) {
-  const { columns, byId } = readCertificateRoster_(sheet);
+  const { columns, byId } = readCertificateRoster_(sheet, [entry.id]);
   const current = byId.get(entry.id);
   if (!current || !current.marked || current.name !== entry.name ||
       certificateLabel_(current) !== certificateLabel_(entry) || (current.url && current.url !== url)) {

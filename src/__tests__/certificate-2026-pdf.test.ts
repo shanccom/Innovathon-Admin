@@ -109,11 +109,68 @@ function fixture(rows = [person()]) {
       }),
     },
   };
+  const access = vi.fn(() => ({ ok: true, modules: ['certificados'], email: 'operator@example.org' }));
+  const open = vi.fn((id: string) => {
+    if (id !== 'new-sheet') throw new Error('unexpected spreadsheet');
+    return services.SpreadsheetApp.getActiveSpreadsheet();
+  });
+  function post(body: object) {
+    const env = {
+      ...services,
+      SpreadsheetApp: { ...services.SpreadsheetApp, openById: open },
+      ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (s: string) => ({ setMimeType: () => JSON.parse(s) }) },
+      UrlFetchApp: { fetch: () => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify(access()) }) },
+      e: { postData: { contents: JSON.stringify(body) } },
+    };
+    return new Function(...Object.keys(env), `${Object.values(sources).join('\n')}\nreturn doPost(e);`)(...Object.values(env));
+  }
   function run(action = 'generateBatch') {
     return new Function(...Object.keys(services), `${Object.values(sources).join('\n')}\nreturn ${action}();`)(...Object.values(services));
   }
-  return { run, matrix, settings, alerts, writes, pdfs, children, decks, copies, removed, acquire, release, temporary };
+  return { run, post, access, open, matrix, settings, alerts, writes, pdfs, children, decks, copies, removed, acquire, release, temporary };
 }
+
+describe('Certificates web deployment', () => {
+  const idToken = 'a.b.c';
+  it('requires verified module access before opening the new spreadsheet or Drive', () => {
+    const f = fixture();
+    f.settings.SPREADSHEET_ID = 'new-sheet';
+    expect(f.post({ action: 'list' }).ok).toBe(false);
+    f.access.mockReturnValue({ ok: true, modules: ['asistencias'], email: 'operator@example.org' });
+    expect(f.post({ action: 'generate', ids: ['a-1'], idToken })).toMatchObject({ ok: false, error: 'FORBIDDEN' });
+    f.access.mockImplementation(() => { throw new Error('secret'); });
+    expect(f.post({ action: 'list', idToken })).toEqual({ ok: false, error: 'UNAVAILABLE' });
+    expect(f.open).not.toHaveBeenCalled();
+    expect(f.copies).not.toHaveBeenCalled();
+    expect(f.writes).not.toHaveBeenCalled();
+  });
+
+  it('lists one new roster and issues only requested, marked IDs without sending anything', () => {
+    const f = fixture([person(), person('Ganador', 'Primer puesto', 'B'), person('Jurado', '', 'C')]);
+    f.matrix[0].push('CERTIFICADO ENVIADO', 'CORREO');
+    f.matrix[1].push(true, 'private@example.org');
+    f.matrix[3][4] = false;
+    expect(f.post({ action: 'list', idToken }).ok).toBe(false);
+    expect(f.open).not.toHaveBeenCalled();
+    f.settings.SPREADSHEET_ID = 'new-sheet';
+    const list = f.post({ action: 'list', idToken });
+    expect(f.open).toHaveBeenCalledWith('new-sheet');
+    expect(list.data.rows.map((row: { label: string }) => row.label)).toEqual(['mentor', 'primer_puesto', 'jurado']);
+    expect(JSON.stringify(list)).not.toContain('private@example.org');
+    for (const ids of [[], ['a-1', 'a-1'], ['missing'], ['c'], ['a-1', 'c']]) {
+      expect(f.post({ action: 'generate', ids, idToken }).ok).toBe(false);
+    }
+    expect(f.copies).not.toHaveBeenCalled();
+    expect(f.post({ action: 'generate', ids: ['a-1'], idToken, name: 'Injected' }).ok).toBe(false);
+    expect(f.post({ action: 'generate', ids: ['a-1'], idToken })).toMatchObject({ ok: true, data: { generated: 1 } });
+    expect(f.pdfs).toMatchObject([{ folder: 'Mentor', text: 'María Núñez' }]);
+    expect(f.matrix[1][7]).toBe(true);
+    expect(f.matrix[2].slice(5)).toEqual(['', '']);
+    expect(f.alerts).toEqual([]);
+    f.acquire.mockReturnValue(false);
+    expect(f.post({ action: 'generate', ids: ['b'], idToken })).toEqual({ ok: false, error: 'BUSY' });
+  });
+});
 
 describe('Certificates 2026 bound menu actions', () => {
   it('writes one PDF and records its exact destination, with no duplicate on repeat', () => {

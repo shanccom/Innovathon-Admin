@@ -1,23 +1,27 @@
 # Generate Innovathon 2026 certificate PDFs from the roster
 
-This standalone, spreadsheet-bound script generates PDFs from three Slides presentations into eleven existing Drive subfolders. It does not send email, publish a web endpoint, or change the existing Admin module.
+This spreadsheet-bound project supplies both the Certificates Admin API and the spreadsheet menu. Both use the same script lock, three Slides presentations and eleven existing Drive subfolders. Neither sends mail nor writes `CERTIFICADO ENVIADO`.
 
-## Install in the pilot spreadsheet
+## Connect the new production roster
 
-1. Create a pilot copy of `GENERACION_CERTIFICADOS` with fictional recipients and a separate output folder tree. Keep the original presentations unmodified by the generator: it renders from temporary copies.
-2. Open **Extensions → Apps Script** from the pilot spreadsheet. Add `Config.gs`, `Roster.gs`, `Generate.gs`, and `Menu.gs` to that bound project. Enable the manifest view in project settings and copy `appsscript.json` into the manifest.
+1. Use the **new** `GENERACION_CERTIFICADOS`, not the previous organizer/participant files. Keep the original presentations intact; only temporary copies are modified.
+2. Open **Extensions → Apps Script** from the new spreadsheet. Update `Config.gs`, `Roster.gs`, `Generate.gs`, `Menu.gs` and add `WebApp.gs` in that same project. Enable the manifest view in project settings and copy `appsscript.json` into the manifest. The API needs explicit spreadsheet access and external requests to verify the Admin session.
 3. In **Project Settings → Script properties**, add the following values. For Drive and Slides, use the resource ID, not the full URL.
 
 | Property | Value |
 |---|---|
+| `SPREADSHEET_ID` | New spreadsheet ID between `/spreadsheets/d/` and `/edit`, not the tab `gid`. Use the same file the project is bound to. Web executions cannot rely on the active spreadsheet. |
 | `ROSTER_SHEET_NAME` | Exact tab name inside the bound spreadsheet |
-| `OUTPUT_ROOT_FOLDER_ID` | Pilot root that contains the three output groups; later, the actual `Certificados` root |
+| `OUTPUT_ROOT_FOLDER_ID` | Real `Certificados` root containing the three output groups |
 | `TEMP_FOLDER_ID` | A separate working folder for disposable Slides copies, never a final output folder |
 | `PARTICIPANTS_DECK_ID` | `PLANTILLA-PARTICIPANTES` |
 | `ORGANIZATION_DECK_ID` | `PLANTILLA-ORGANIZADORES, VOLUNTARIOS, DIRECTORES, COORDINADORES` |
 | `GUESTS_DECK_ID` | `PLANTILLA-MENTORES, PONENTES Y JURADOS` |
 
-4. Grant intended operators spreadsheet editing access, permission to copy the three source decks, and write and cleanup access for their working and output folders. Reload the spreadsheet and authorize when first prompted by Google. No web deployment or scheduled trigger is needed. Limit editors of the bound spreadsheet to trusted operators.
+4. The deployment owner needs access to the new roster and templates, plus write and cleanup access to the working and output folders. Restrict spreadsheet editors to trusted operators: the bound menu uses their own permissions. Reload the spreadsheet and authorize the updated scopes.
+5. In this same project choose **Deploy → New deployment → Web app**. Run as the deploying account. The server must be able to POST without an interactive Google session; only use a deployment allowing that if your organization's policy permits it. Do not deploy the legacy `Certificados.gs` here. The `doPost` handler requires a Google ID token and checks `certificados` via the existing Access service before opening the roster. `WebApp.gs` pins the Access deployment to the current Admin `access` URL. If Access is redeployed, keep those two references aligned. This upstream Access API takes the token in its query string; never log the URL.
+6. Copy the **new web app `/exec` URL**, not the editor, `/dev`, or Access URL, into `CERTIFICATES_2026_EXEC_URL` in `api/certificates.js`. This single server-side setting is shared by Vite dev, Vite preview and Vercel. Restart Vite and rebuild/redeploy the Admin after changing it. The empty value intentionally returns `NOT_CONFIGURED`; there is no fallback. Do not put tokens, Sheet IDs or passwords in that file.
+7. Use the same authorized Google login in the Admin. The web client sends a bearer token to the same-origin `POST /api/certificates` relay, never a browser query token. Keep the local and production origins registered for the existing Google sign-in client. Production requires the Vercel function, not static `dist` hosting alone. For future Apps Script releases, update the deployment version to retain its URL. Do not run two script projects against these folders.
 
 ## Roster, decks, and destinations
 
@@ -52,12 +56,11 @@ The trimmed speaker notes on each target slide must consist of the exact lowerca
 
 Do not use `Plantillas Certificados` as an output folder. The script never creates missing destinations or guesses alternative routes.
 
-## Run and verify
+## Run directly in the configured destinations
 
-1. Mark only the pilot rows and select **Certificados → Validar lote**. This reads the roster and verifies all eleven routes without writing to Sheets or Drive.
-2. Select **Certificados → Generar PDFs**. Do not edit or sort the roster or change the templates or destinations while the batch runs. The lock prevents simultaneous script batches, not manual edits.
-3. Inspect one PDF for each design with long and accented fictional names. Verify the correct folder, a single page, the rendered name, the roster link, and no leftover working copies.
+1. Mark actual rows under `GENERAR PDF`. The sheet menu **Certificados → Validar lote** checks all eleven routes without writing to Sheets or Drive.
+2. Select recipients in the Admin or use **Certificados → Generar PDFs** in the Sheet for all marked rows. Do not edit or sort the roster or change templates while the batch runs. The lock prevents simultaneous script batches, not manual edits.
+3. Check the final destination, one-page layout, rendered name and roster link. The Admin only requests selected IDs; the server verifies the checkbox and reads all generation inputs itself.
 4. Run again with the same selection. Expect no new files. If a roster write failed, a retry records the existing `Certificado - <id>.pdf` only if its issuance metadata still matches the name and template in the roster. A missing or mismatched record blocks the batch rather than linking a stale PDF. Do not edit the PDF metadata, rename or move issued PDFs, or change an issued ID to retry. Resolve a reported conflict manually before retrying. A later generation run also retries cleanup of copies registered in its configured working folder.
-5. After the pilot, install the same project files on the production roster, set its properties, and start with a small batch. The legacy Admin endpoint remains unchanged.
 
 Local verification: `npm.cmd test -- src/__tests__/certificate-2026-pdf.test.ts` on Windows, or `npm test -- src/__tests__/certificate-2026-pdf.test.ts` elsewhere. These tests use simulated Google services; they do not prove live permissions or PDF layout.
