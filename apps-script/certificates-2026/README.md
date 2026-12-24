@@ -63,4 +63,8 @@ Do not use `Plantillas Certificados` as an output folder. The script never creat
 3. Check the final destination, one-page layout, rendered name and roster link. The Admin only requests selected IDs; the server verifies the checkbox and reads all generation inputs itself.
 4. Run again with the same selection. Expect no new files. If a roster write failed, a retry records the existing `Certificado - <id>.pdf` only if its issuance metadata still matches the name and template in the roster. A missing or mismatched record blocks the batch rather than linking a stale PDF. Do not edit the PDF metadata, rename or move issued PDFs, or change an issued ID to retry. Resolve a reported conflict manually before retrying. A later generation run also retries cleanup of copies registered in its configured working folder.
 
-Local verification: `npm.cmd test -- src/__tests__/certificate-2026-pdf.test.ts` on Windows, or `npm test -- src/__tests__/certificate-2026-pdf.test.ts` elsewhere. These tests use simulated Google services; they do not prove live permissions or PDF layout.
+## Admin sections
+
+Open `#/certificados` in the Admin and choose **Participantes y puestos**, **Organización**, or **Mentores, jurados y ponentes**. The design filters and search narrow the current section. Selection resets when switching sections or filters. **Seleccionar filas habilitadas visibles** includes only visible marked rows without a completed PDF. Review the count and confirm before writing to the final folders. Requests are sent sequentially in groups of at most five IDs. If a request is interrupted, refresh the roster before retrying; the server may still finish that request.
+
+Local verification: `npm.cmd test -- src/__tests__/certificate-2026-pdf.test.ts src/__tests__/certificates-admin.test.tsx tests/certificates-relay.test.js` on Windows (use `npm` elsewhere). Simulated services do not establish live Google permissions or PDF layout.
