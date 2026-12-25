@@ -49,7 +49,12 @@ export async function forwardCertificates(req, endpoint, upstream = fetch) {
       ['ACCESS_UNAVAILABLE', 502], ['ROSTER_ACCESS', 503], ['ROSTER_TAB', 503],
       ['ROSTER_INVALID', 503], ['GENERATION_FAILED', 502],
     ]);
-    if (codes.has(result?.error)) return failure(codes.get(result.error), result.error);
+    if (codes.has(result?.error)) {
+      if (result.error === 'GENERATION_FAILED' && /^[A-Z_]{2,24}$/.test(result?.stage || '')) {
+        return { status: 502, body: { ok: false, error: 'GENERATION_FAILED', stage: result.stage } };
+      }
+      return failure(codes.get(result.error), result.error);
+    }
   } catch {
     // The upstream request can still complete. Do not automatically repeat a generation.
   }

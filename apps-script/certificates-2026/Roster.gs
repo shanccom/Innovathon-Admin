@@ -46,7 +46,9 @@ function readCertificateRoster_(sheet, requestedIds) {
     }
     if (entry.marked && (!requestedIds || requestedIds.includes(id))) {
       if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) throw new Error(`Missing or invalid certificate ID at row ${entry.row}.`);
-      if (!entry.name || entry.name.includes('{{NOMBRE}}')) throw new Error(`Missing or invalid recipient name at row ${entry.row}.`);
+      if (!entry.name || namePlaceholders_().some(token => entry.name.includes(token))) {
+        throw new Error(`Missing or invalid recipient name at row ${entry.row}.`);
+      }
       selected.push(entry);
     }
   });
@@ -63,11 +65,11 @@ function certificateLabel_(entry) {
   return [...awards.values()].includes(entry.role) ? undefined : entry.role;
 }
 
-function recordCertificate_(sheet, { columns, byId }, entry, url) {
+function recordCertificate_(sheet, { columns, byId }, entry, url, verifiedHeaders) {
   const current = byId.get(entry.id);
   if (!current) throw new Error('Roster entry no longer exists.');
   const width = Math.max(...Object.values(columns)) + 1;
-  const [headers] = sheet.getRange(1, 1, 1, width).getValues();
+  const headers = verifiedHeaders || sheet.getRange(1, 1, 1, width).getValues()[0];
   if (Object.entries(columns).some(([name, index]) => rosterValue_(headers[index]) !== name)) {
     throw new Error('Roster columns moved during generation; refresh before retrying.');
   }

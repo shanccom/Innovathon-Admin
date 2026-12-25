@@ -45,6 +45,17 @@ it('does not send credentials to an unconfigured or invalid deployment or accept
   expect(upstream).not.toHaveBeenCalled();
 });
 
+it('forwards sanitized generation stage diagnostics when present', async () => {
+  expect(await forwardCertificates(request({ action: 'generate', ids: ['a-1'] }), endpoint, async () =>
+    Response.json({ ok: false, error: 'GENERATION_FAILED', stage: 'RENDER' }))).toEqual({
+    status: 502, body: { ok: false, error: 'GENERATION_FAILED', stage: 'RENDER' },
+  });
+  expect(await forwardCertificates(request({ action: 'generate', ids: ['a-1'] }), endpoint, async () =>
+    Response.json({ ok: false, error: 'GENERATION_FAILED', stage: 'https://secret.example' }))).toEqual({
+    status: 502, body: { ok: false, error: 'GENERATION_FAILED' },
+  });
+});
+
 it('uses POST and forwards only to the new fixed endpoint with the authenticated session', async () => {
   const result = { ok: true, data: { rows: [] } };
   const upstream = vi.fn(async () => ({ ok: true, json: async () => result }));

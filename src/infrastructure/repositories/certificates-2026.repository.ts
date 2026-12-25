@@ -55,7 +55,11 @@ export async function requestCertificates(token: string, ids?: string[], signal?
   }).catch(() => { throw new Error(fallback); });
   const result = await response.json().catch(() => null);
   if (!response.ok || result?.ok !== true) {
-    throw new Error(Object.hasOwnProperty.call(messages, result?.error) ? messages[result.error] : fallback);
+    const base = Object.hasOwnProperty.call(messages, result?.error) ? messages[result.error] : fallback;
+    const stage = result?.error === 'GENERATION_FAILED' && /^[A-Z_]{2,24}$/.test(result?.stage || '')
+      ? ` (Etapa: ${result.stage})`
+      : '';
+    throw new Error(`${base}${stage}`);
   }
   const data = result.data;
   if (!ids && Array.isArray(data?.rows) && data.rows.every(isRecipient)) return data.rows;

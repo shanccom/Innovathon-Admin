@@ -37,6 +37,13 @@ function fixture(rows = [person()]) {
   const pdfs: { folder: string; name: string; text: string; pages: number; getName(): string; getUrl(): string; getMimeType(): string; getDescription(): string }[] = [];
   const children = new Map<string, string[]>();
   const decks = new Map<string, { note: string; text: string }[]>();
+  const slideObjectIds = new WeakMap<{ note: string; text: string }, string>();
+  let nextSlideId = 0;
+  const objectIdFor = (slide: { note: string; text: string }) => {
+    let id = slideObjectIds.get(slide);
+    if (!id) { id = `page-${nextSlideId++}`; slideObjectIds.set(slide, id); }
+    return id;
+  };
   const searchFiles = vi.fn((id: string, query: string) => iterator(pdfs.filter(file =>
     file.folder === id && query.includes(`title = '${file.name}'`))));
   const removed = vi.fn();
@@ -103,8 +110,8 @@ function fixture(rows = [person()]) {
       PageElementType: { SHAPE: 'shape', GROUP: 'group' },
       openById: (id: string) => ({
         saveAndClose: vi.fn(),
-        getSlides: () => decks.get(id)!.map((slide, i) => ({
-          getObjectId: () => `page-${i}`,
+        getSlides: () => decks.get(id)!.map(slide => ({
+          getObjectId: () => objectIdFor(slide),
           getNotesPage: () => ({ getSpeakerNotesShape: () => ({ getText: () => ({ asString: () => slide.note }) }) }),
           getPageElements: () => [{ getPageElementType: () => 'shape', asShape: () => ({ getText: () => ({ asString: () => slide.text }) }) }],
           replaceAllText: (token: string, value: string) => {
@@ -177,19 +184,19 @@ describe('Certificates web deployment', () => {
   });
 
   it('queries PDF names across destinations, validates only selected designs, and rereads the roster once', () => {
-    const f = fixture([person(), person('Mentor', '', 'B')]);
+    const f = fixture([person(), ['B', 'Juan Pérez', 'Mentor', '', true, '', '']]);
     f.settings.SPREADSHEET_ID = 'new-sheet';
     f.decks.get('deck-0')![0].text = 'Unrelated design is unfinished';
     expect(f.post({ action: 'generate', ids: ['a-1', 'b'], idToken })).toMatchObject({ ok: true, data: { generated: 2 } });
     expect(f.searchFiles).toHaveBeenCalledTimes(11);
     expect(f.searchFiles.mock.calls.every(([, query]) =>
-      query.includes("title = 'Certificado - a-1.pdf'") && query.includes("title = 'Certificado - b.pdf'"))).toBe(true);
+      query.includes("title = 'CERTIFICADO - MARÍA NÚÑEZ - MENTOR.pdf'") && query.includes("title = 'CERTIFICADO - JUAN PÉREZ - MENTOR.pdf'"))).toBe(true);
     expect(f.readRows).toHaveBeenCalledTimes(2);
     expect(f.pdfs.map(pdf => pdf.folder)).toEqual(['Mentor', 'Mentor']);
   });
 
   it('does not write a PDF link to a row moved after batch revalidation', () => {
-    const f = fixture([person(), person('Mentor', '', 'B')]);
+    const f = fixture([person(), ['B', 'Juan Pérez', 'Mentor', '', true, '', '']]);
     f.settings.SPREADSHEET_ID = 'new-sheet';
     f.readRows.mockImplementationOnce(() => f.matrix.map(row => [...row]))
       .mockImplementationOnce(() => {
@@ -219,7 +226,7 @@ describe('Certificates web deployment', () => {
   });
 
   it('preserves manual sent tracking when columns move between commits', () => {
-    const f = fixture([person(), person('Mentor', '', 'B')]);
+    const f = fixture([person(), ['B', 'Juan Pérez', 'Mentor', '', true, '', '']]);
     f.settings.SPREADSHEET_ID = 'new-sheet';
     f.matrix[0].push('CERTIFICADO ENVIADO');
     f.matrix[1].push('Manual');
@@ -236,7 +243,7 @@ describe('Certificates web deployment', () => {
   });
 
   it('does not link a stale PDF after a recipient edit between commits', () => {
-    const f = fixture([person(), person('Mentor', '', 'B')]);
+    const f = fixture([person(), ['B', 'Juan Pérez', 'Mentor', '', true, '', '']]);
     f.settings.SPREADSHEET_ID = 'new-sheet';
     f.writes.mockImplementation((r, c, value) => {
       f.matrix[r - 1][c - 1] = value;
@@ -272,13 +279,203 @@ describe('Certificates web deployment', () => {
     f.acquire.mockReturnValue(false);
     expect(f.post({ action: 'generate', ids: ['b'], idToken })).toEqual({ ok: false, error: 'BUSY' });
   });
+
+  it('returns a sanitized stage code when an unexpected failure happens in a generation phase', () => {
+    const f = fixture([person()]);
+    f.settings.SPREADSHEET_ID = 'new-sheet';
+    f.settings.OUTPUT_ROOT_FOLDER_ID = 'broken-root';
+    const originalWarn = f.warn;
+    const post = () => {
+      const env = {
+        PropertiesService: { getScriptProperties: () => ({
+          getProperty: (key: string) => f.settings[key],
+          getProperties: () => ({ ...f.settings }),
+          setProperty: (key: string, value: string) => { f.settings[key] = value; },
+          deleteProperty: (key: string) => { delete f.settings[key]; },
+        }) },
+        SpreadsheetApp: {
+          openById: f.open,
+          flush: vi.fn(),
+        },
+        LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: vi.fn() }) },
+        DriveApp: {
+          getFolderById: (id: string) => {
+            if (id === 'broken-root') throw new Error('Permission denied for https://secret.example');
+            return { getId: () => id };
+          },
+          getFileById: vi.fn(),
+        },
+        SlidesApp: { PageElementType: { SHAPE: 'shape', GROUP: 'group' }, openById: vi.fn() },
+        ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (s: string) => ({ setMimeType: () => JSON.parse(s) }) },
+        UrlFetchApp: { fetch: () => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify(f.access()) }) },
+        console: { warn: originalWarn, log: originalWarn },
+        e: { postData: { contents: JSON.stringify({ action: 'generate', ids: ['a-1'], idToken }) } },
+      };
+      return new Function(...Object.keys(env), `${Object.values(sources).join('\n')}\nreturn doPost(e);`)(...Object.values(env));
+    };
+    expect(post()).toEqual({ ok: false, error: 'GENERATION_FAILED', stage: 'CONFIG_ROOT' });
+    expect(f.warn.mock.calls.flat(Infinity).join(' ')).toContain('[CONFIG_ROOT]');
+    expect(f.warn.mock.calls.flat(Infinity).join(' ')).not.toContain('https://secret.example');
+  });
+
+  it('skips decorative shapes that throw on getText() while still finding {{NOMBRE}}', () => {
+    const f = fixture([person()]);
+    f.settings.SPREADSHEET_ID = 'new-sheet';
+    const post = () => {
+      const env = {
+        PropertiesService: { getScriptProperties: () => ({
+          getProperty: (key: string) => f.settings[key],
+          getProperties: () => ({ ...f.settings }),
+          setProperty: (key: string, value: string) => { f.settings[key] = value; },
+          deleteProperty: (key: string) => { delete f.settings[key]; },
+        }) },
+        SpreadsheetApp: { openById: f.open, flush: vi.fn() },
+        LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: vi.fn() }) },
+        DriveApp: {
+          getFolderById: (id: string) => ({
+            getId: () => id,
+            getFoldersByName: (name: string) => {
+              const map: Record<string, string[]> = {
+                root: ['Participantes', 'Organizacion', 'Mentores-Jurados-Ponentes'],
+                Participantes: ['Participante', 'PrimerPuesto', 'SegundoPuesto', 'TercerPuesto'],
+                Organizacion: ['Coordinador', 'Director', 'Organizador', 'Voluntario'],
+                'Mentores-Jurados-Ponentes': ['Jurado', 'Mentor', 'Ponente'],
+              };
+              const list = (map[id] || []).filter(child => child === name);
+              let i = 0;
+              return { hasNext: () => i < list.length, next: () => env.DriveApp.getFolderById(list[i++]) };
+            },
+            searchFiles: () => ({ hasNext: () => false, next: () => null }),
+            getFiles: () => ({ hasNext: () => false, next: () => null }),
+            createFile: () => ({ getUrl: () => 'https://drive.google.com/file/d/1/view', setDescription: vi.fn() }),
+          }),
+          getFileById: () => ({
+            makeCopy: () => ({
+              getId: () => 'copy-1',
+              getAs: () => ({ setName: () => ({}) }),
+              setTrashed: vi.fn(),
+            }),
+          }),
+        },
+        SlidesApp: {
+          PageElementType: { SHAPE: 'shape', GROUP: 'group' },
+          openById: () => ({
+            saveAndClose: vi.fn(),
+            getSlides: () => [{
+              getObjectId: () => 'page-0',
+              getNotesPage: () => ({ getSpeakerNotesShape: () => ({ getText: () => ({ asString: () => 'mentor' }) }) }),
+              getPageElements: () => [
+                { getPageElementType: () => 'shape', asShape: () => ({ getText: () => { throw new Error('Shape does not support text'); } }) },
+                { getPageElementType: () => 'shape', asShape: () => ({ getText: () => ({ asString: () => '{{NOMBRE}}' }) }) },
+              ],
+              replaceAllText: (token: string) => token === '{{NOMBRE}}' ? 1 : 0,
+              remove: vi.fn(),
+            }],
+          }),
+        },
+        ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (s: string) => ({ setMimeType: () => JSON.parse(s) }) },
+        UrlFetchApp: { fetch: () => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify(f.access()) }) },
+        console: { warn: f.warn, log: f.warn },
+        e: { postData: { contents: JSON.stringify({ action: 'generate', ids: ['a-1'], idToken }) } },
+      };
+      return new Function(...Object.keys(env), `${Object.values(sources).join('\n')}\nreturn doPost(e);`)(...Object.values(env));
+    };
+    expect(post()).toMatchObject({ ok: true, data: { generated: 1, failed: 0 } });
+  });
+
+  it('accepts {{NOMBRE_COMPLETO}} and other legacy name placeholders', () => {
+    const f = fixture([person()]);
+    f.decks.get('deck-2')!.find(slide => slide.note === 'mentor')!.text = '{{NOMBRE_COMPLETO}}';
+    expect(f.run()).toMatchObject({ generated: 1, recovered: 0, errors: [] });
+    expect(f.pdfs).toMatchObject([{ folder: 'Mentor', text: 'María Núñez', pages: 1 }]);
+  });
+
+  it('caches resolved folders/slides incrementally and uses single global DriveApp.searchFiles when available', () => {
+    const f = fixture([person('Mentor', '', 'A-1'), person('Mentor', '', 'B-2')]);
+    f.settings.SPREADSHEET_ID = 'new-sheet';
+    const cacheStore = new Map<string, string>();
+    const globalSearch = vi.fn(() => iterator([]));
+    const openSlides = vi.fn((id: string) => ({
+      saveAndClose: vi.fn(),
+      getSlides: () => f.decks.get(id)!.map((slide, i) => ({
+        getObjectId: () => `page-${i}`,
+        getNotesPage: () => ({ getSpeakerNotesShape: () => ({ getText: () => ({ asString: () => slide.note }) }) }),
+        getPageElements: () => [{ getPageElementType: () => 'shape', asShape: () => ({ getText: () => ({ asString: () => slide.text }) }) }],
+        replaceAllText: (token: string, value: string) => {
+          const parts = slide.text.split(token);
+          slide.text = parts.join(value);
+          return parts.length - 1;
+        },
+        remove: () => f.decks.get(id)!.splice(f.decks.get(id)!.indexOf(slide), 1),
+      })),
+    }));
+    const folderFactory = (id: string): Record<string, unknown> => ({
+      getId: () => id,
+      getFoldersByName: (name: string) => iterator((f.children.get(id) || []).filter(child => child === name).map(folderFactory)),
+      getFiles: () => iterator([]),
+      searchFiles: vi.fn(() => iterator([])),
+      createFile: (blob: { name: string; text: string; pages: number }) => {
+        let description = '';
+        const pdf = {
+          ...blob, folder: id, getName: () => blob.name, getMimeType: () => 'application/pdf',
+          getUrl: () => `https://drive.google.com/${id}/${blob.name}`,
+          getDescription: () => description, setDescription: (v: string) => { description = v; },
+        };
+        f.pdfs.push(pdf);
+        return pdf;
+      },
+    });
+    const post = (ids: string[]) => {
+      const env = {
+        PropertiesService: { getScriptProperties: () => ({
+          getProperty: (k: string) => f.settings[k],
+          getProperties: () => ({ ...f.settings }),
+          setProperty: (k: string, v: string) => { f.settings[k] = v; },
+          deleteProperty: (k: string) => { delete f.settings[k]; },
+        }) },
+        CacheService: { getScriptCache: () => ({
+          get: (k: string) => cacheStore.get(k) ?? null,
+          put: (k: string, v: string) => { cacheStore.set(k, v); },
+          remove: (k: string) => { cacheStore.delete(k); },
+        }) },
+        Utilities: {
+          DigestAlgorithm: { SHA_256: 'SHA_256' },
+          computeDigest: () => [1, 2, 3, 4],
+          base64EncodeWebSafe: () => 'cached-token-digest',
+        },
+        SpreadsheetApp: { openById: f.open, flush: vi.fn() },
+        LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: vi.fn() }) },
+        DriveApp: {
+          getFolderById: folderFactory,
+          getFileById: (id: string) => f.temporary.get(id) || ({ makeCopy: () => f.copies(id) }),
+          searchFiles: globalSearch,
+        },
+        SlidesApp: { PageElementType: { SHAPE: 'shape', GROUP: 'group' }, openById: openSlides },
+        ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (s: string) => ({ setMimeType: () => JSON.parse(s) }) },
+        UrlFetchApp: { fetch: () => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify(f.access()) }) },
+        console: { warn: f.warn, log: f.warn },
+        e: { postData: { contents: JSON.stringify({ action: 'generate', ids, idToken }) } },
+      };
+      return new Function(...Object.keys(env), `${Object.values(sources).join('\n')}\nreturn doPost(e);`)(...Object.values(env));
+    };
+
+    expect(post(['a-1'])).toMatchObject({ ok: true, data: { generated: 1 } });
+    expect(globalSearch).toHaveBeenCalledTimes(1);
+    // First call opened template deck-2 + copy-deck-2 (2 calls)
+    expect(openSlides).toHaveBeenCalledTimes(2);
+
+    expect(post(['b-2'])).toMatchObject({ ok: true, data: { generated: 1 } });
+    expect(globalSearch).toHaveBeenCalledTimes(2);
+    // Second call hit cache: skipped opening template deck-2, only opened copy-deck-2 (+1 call)
+    expect(openSlides).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('Certificates 2026 bound menu actions', () => {
   it('writes one PDF and records its exact destination, with no duplicate on repeat', () => {
     const f = fixture();
     expect(f.run()).toMatchObject({ generated: 1, recovered: 0, errors: [] });
-    expect(f.pdfs).toMatchObject([{ folder: 'Mentor', name: 'Certificado - a-1.pdf', text: 'María Núñez', pages: 1 }]);
+    expect(f.pdfs).toMatchObject([{ folder: 'Mentor', name: 'CERTIFICADO - MARÍA NÚÑEZ - MENTOR.pdf', text: 'María Núñez', pages: 1 }]);
     expect(f.matrix[1].slice(5)).toEqual(['Generado', f.pdfs[0].getUrl()]);
     expect(f.removed).toHaveBeenCalledWith(true);
     expect(f.run()).toMatchObject({ generated: 0, skipped: 1, errors: [] });
@@ -367,7 +564,7 @@ describe('Certificates 2026 bound menu actions', () => {
     expect(f.pdfs).toHaveLength(0);
     f.matrix[1][0] = '001';
     expect(f.run()).toMatchObject({ generated: 1, errors: [] });
-    expect(f.pdfs).toMatchObject([{ name: 'Certificado - 001.pdf' }]);
+    expect(f.pdfs).toMatchObject([{ name: 'CERTIFICADO - MARÍA NÚÑEZ - MENTOR.pdf' }]);
   });
 
   it('does not recover a same-name PDF without an issuance stamp', () => {
@@ -387,10 +584,13 @@ describe('Certificates 2026 bound menu actions', () => {
     f.writes.mockImplementationOnce(() => { throw new Error('URL unavailable'); });
     expect(f.run()).toMatchObject({ errors: ['a-1: URL unavailable'] });
     f.matrix[1][1] = 'María Núñez Rojas';
-    expect(f.run()).toMatchObject({ generated: 0, recovered: 0, errors: ['Conflicting output for certificate a-1.'] });
-    expect(f.matrix[1].slice(5)).toEqual(['', '']);
-    expect(f.pdfs).toMatchObject([{ text: 'María Núñez' }]);
-    expect(f.copies).toHaveBeenCalledOnce();
+    expect(f.run()).toMatchObject({ generated: 1, recovered: 0, errors: [] });
+    expect(f.pdfs).toMatchObject([
+      { name: 'CERTIFICADO - MARÍA NÚÑEZ - MENTOR.pdf', text: 'María Núñez' },
+      { name: 'CERTIFICADO - MARÍA NÚÑEZ ROJAS - MENTOR.pdf', text: 'María Núñez Rojas' },
+    ]);
+    expect(f.matrix[1].slice(5)).toEqual(['Generado', f.pdfs[1].getUrl()]);
+    expect(f.copies).toHaveBeenCalledTimes(2);
   });
 
   it('cleans its orphaned temporary copy on rerun without creating another PDF', () => {
@@ -402,5 +602,23 @@ describe('Certificates 2026 bound menu actions', () => {
     expect(f.temporary.get('copy-deck-2')?.isTrashed()).toBe(true);
     expect(f.copies).toHaveBeenCalledOnce();
     expect(f.pdfs).toHaveLength(1);
+  });
+
+  it('reuses a single temporary Slides copy for same-label certificates in one batch', () => {
+    const f = fixture([
+      ['m-1', 'Ana Torres', 'Mentor', '', true, '', ''],
+      ['m-2', 'Luis Ramos', 'Mentor', '', true, '', ''],
+      ['m-3', 'Sofía Vega', 'Mentor', '', true, '', ''],
+    ]);
+    expect(f.run()).toMatchObject({ generated: 3, recovered: 0, errors: [], warnings: [] });
+    expect(f.copies).toHaveBeenCalledTimes(1);
+    expect(f.removed).toHaveBeenCalledTimes(1);
+    expect(f.removed).toHaveBeenCalledWith(true);
+    expect(f.pdfs.map(pdf => [pdf.name, pdf.text, pdf.pages])).toEqual([
+      ['CERTIFICADO - ANA TORRES - MENTOR.pdf', 'Ana Torres', 1],
+      ['CERTIFICADO - LUIS RAMOS - MENTOR.pdf', 'Luis Ramos', 1],
+      ['CERTIFICADO - SOFÍA VEGA - MENTOR.pdf', 'Sofía Vega', 1],
+    ]);
+    expect(f.matrix.slice(1).map(row => row.slice(5))).toEqual(f.pdfs.map(pdf => ['Generado', pdf.getUrl()]));
   });
 });

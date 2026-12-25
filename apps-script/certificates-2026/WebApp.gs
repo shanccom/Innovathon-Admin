@@ -1,6 +1,24 @@
+function accessCacheKey_(idToken) {
+  try {
+    if (typeof Utilities === 'undefined' || !Utilities.computeDigest || !Utilities.base64EncodeWebSafe) return null;
+    const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, idToken);
+    return 'CERT2026_ACC_' + Utilities.base64EncodeWebSafe(bytes).slice(0, 44);
+  } catch {
+    return null;
+  }
+}
+
 // The existing Access deployment verifies the Google ID token and reads Usuarios.
 // Never accept an authorization URL, spreadsheet, or template from the caller.
 function certificateAccess_(idToken) {
+  const cacheKey = accessCacheKey_(idToken);
+  try {
+    if (cacheKey && typeof CacheService !== 'undefined' && CacheService.getScriptCache().get(cacheKey) === 'OK') {
+      return null;
+    }
+  } catch {
+    // Cache is purely an optimization.
+  }
   const accessUrl = 'https://script.google.com/macros/s/AKfycbxDv6rZk3VLpozNT3K5dvcSSdYWMl77xmwrCSUkbwBXZ2xWqBBLVf-o6lXJrNOpii2gXw/exec';
   try {
     const response = UrlFetchApp.fetch(`${accessUrl}?action=getMyAccess&idToken=${encodeURIComponent(idToken)}`,
@@ -10,7 +28,13 @@ function certificateAccess_(idToken) {
     if (access?.ok === false && ['INVALID_TOKEN', 'FORBIDDEN'].includes(access.error)) return access.error;
     if (access?.ok !== true || !Array.isArray(access.modules) ||
         typeof access.email !== 'string' || !access.email.trim()) return 'ACCESS_UNAVAILABLE';
-    return access.modules.includes('certificados') ? null : 'FORBIDDEN';
+    if (!access.modules.includes('certificados')) return 'FORBIDDEN';
+    try {
+      if (cacheKey && typeof CacheService !== 'undefined') CacheService.getScriptCache().put(cacheKey, 'OK', 120);
+    } catch {
+      // Ignore cache write errors.
+    }
+    return null;
   } catch {
     return 'ACCESS_UNAVAILABLE';
   }
@@ -86,14 +110,20 @@ function doPost(e) {
   } catch (error) {
     // Do not return exceptions, upstream URLs, or token-bearing request details.
     let code = 'GENERATION_FAILED';
+    let stage = null;
     if (error.message === 'Another certificate batch is running.') code = 'BUSY';
     if (error.message === 'SELECTION_CHANGED') code = 'SELECTION_CHANGED';
     if (error.message === 'ROSTER_INVALID') code = 'ROSTER_INVALID';
     if (/^(Conflicting output|Roster and Drive disagree)/.test(error.message)) code = 'CONFLICT';
     if (/^(Missing |Duplicate |Expected |Slide |Unrecognized )/.test(error.message)) code = 'CONFIGURATION';
-    result = { ok: false, error: code };
+    if (code === 'GENERATION_FAILED' && /^[A-Z_]{2,24}$/.test(error.stage || '')) stage = error.stage;
+    result = stage ? { ok: false, error: code, stage } : { ok: false, error: code };
+    if (!result.ok && error.detail) {
+      const action = ['list', 'generate'].includes(request?.action) ? request.action : 'unknown';
+      console.warn(`certificates ${action}: ${code}${stage ? ` [${stage}]` : ''} - ${String(error.detail).replace(/https?:\/\/\S+/g, '[url]')}`);
+    }
   }
-  if (!result.ok) {
+  if (!result.ok && !result.stage) {
     const action = ['list', 'generate'].includes(request?.action) ? request.action : 'unknown';
     console.warn(`certificates ${action}: ${result.error}`);
   }

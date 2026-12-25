@@ -38,7 +38,7 @@ Use these exact headers in row 1, in any order:
 
 Keep any email columns if useful to the roster, but the script neither uses them for routing nor sends anything.
 
-The trimmed speaker notes on each target slide must consist of the exact lowercase label below. Add exactly one `{{NOMBRE}}` to a text shape on each target slide. Do not use page position as a selector.
+The trimmed speaker notes on each target slide must consist of the exact lowercase label below. Add exactly one `{{NOMBRE}}` (also accepted: `{{NOMBRE_COMPLETO}}`, `{{NOMBRECOMPLETO}}`, `{{NOMBRES_COMPLETOS}}`) to a text shape on each target slide. Do not use page position as a selector.
 
 | `ROL` | `ÁREA` (if needed) | Notes label | Existing destination below the root |
 |---|---|---|---|
@@ -59,13 +59,22 @@ Do not use `Plantillas Certificados` as an output folder. The script never creat
 ## Run directly in the configured destinations
 
 1. Mark actual rows under `GENERAR PDF`. Use the Admin to check that the roster loads.
-2. Select recipients in the Admin and confirm. Do not edit or sort the roster or change templates while the batch runs. The lock prevents simultaneous script batches, not manual edits. Each request checks duplicate filenames across all destinations, opens only relevant decks and rereads the roster once before writing results, with targeted checks of the headers and recipient data before each row write.
-3. Check the final destination, one-page layout, rendered name and roster link. The Admin only requests selected IDs; the server verifies the checkbox and reads all generation inputs itself.
-4. Run again with the same selection. Expect no new files. If a roster write failed, a retry records the existing `Certificado - <id>.pdf` only if its issuance metadata still matches the name and template in the roster. A missing or mismatched record blocks the batch rather than linking a stale PDF. Do not edit the PDF metadata, rename or move issued PDFs, or change an issued ID to retry. Resolve a reported conflict manually before retrying. A later generation run also retries cleanup of copies registered in its configured working folder.
+2. Select recipients in the Admin and confirm. Do not edit or sort the roster or change templates while the batch runs. The lock prevents simultaneous script batches, not manual edits. Each request checks duplicate filenames across all destinations, opens only relevant decks (cached incrementally via `CacheService`) and rereads the roster once before writing results, with a single header check per batch and per-row recipient verification before writing. Within a batch, certificates sharing the same design reuse one temporary 1-slide Slides copy (falling back to a fresh copy if replacement count is not 1) and trash it once in `finally`.
+3. Generated PDFs are named `CERTIFICADO - [NOMBRE] - [TIPO DE CERTIFICADO].pdf` (uppercase, sanitized, with Drive query escaping). Duplicate target filenames in the same batch fail safely with `CONFLICT`. Check the final destination, one-page layout, rendered name and roster link. The Admin only requests selected IDs; the server verifies the checkbox and reads all generation inputs itself.
+4. Run again with the same selection. Expect no new files. If a roster write failed, a retry records the existing PDF only if its issuance metadata still matches the ID, name and template in the roster. A missing or mismatched record blocks the batch rather than linking a stale PDF. Do not edit the PDF metadata, rename or move issued PDFs, or change an issued ID to retry. Resolve a reported conflict manually before retrying. A later generation run also retries cleanup of copies registered in its configured working folder.
 
 ## Admin sections
 
-Open `#/certificados` in the Admin and choose **Participantes y puestos**, **Organización**, or **Mentores, jurados y ponentes**. The design filters and search narrow the current section. Selection resets when switching sections or filters. **Seleccionar filas habilitadas visibles** includes only visible marked rows without a completed PDF. Review the count and confirm before writing to the final folders. Requests are sent sequentially in groups of at most five IDs. If a request is interrupted, refresh the roster before retrying; the server may still finish that request.
+Open `#/certificados` in the Admin and choose **Participantes y puestos**, **Organización**, or **Mentores, jurados y ponentes**. The design filters and search narrow the current section. Selection resets when switching sections or filters. **Seleccionar habilitados** includes only visible marked rows without a completed PDF. Review the count and confirm before writing to the final folders. Requests are grouped by design label and sent sequentially in batches of at most five IDs to maximize temporary Slides copy reuse. If a request is interrupted, refresh the roster before retrying; the server may still finish that request.
+
+## Performance and recent fixes
+
+- **Batch Slides session reuse (`Generate.gs`):** creates one temporary copy per design `label` per batch, removes non-target slides once, replaces the name for subsequent certificates of that same design, and trashes the copy once at batch completion.
+- **Single header validation per batch (`Roster.gs`, `Generate.gs`):** validates row 1 once before committing completed rows instead of re-reading headers per row.
+- **Access & config caching (`WebApp.gs`, `Config.gs`):** caches verified `certificados` access tokens (`Utilities.base64EncodeWebSafe` SHA-256 digest, guarded by `try/catch`) for 120s and resolved folder/slide metadata for 1200s. Fixed the `Utilities.base64WebSafeEncode` typo that previously caused HTTP 502 `GENERATION_FAILED` on roster reads.
+- **PDF naming (`Generate.gs`):** outputs `CERTIFICADO - [NOMBRE] - [TIPO DE CERTIFICADO].pdf` across all 11 certificate types with query escaping and same-batch duplicate detection.
+- **Timing diagnostics (`Generate.gs`):** logs `certificates batch timing: total=...ms plan=...ms copies=... copy=...ms open=...ms save=...ms export=...ms write=...ms generated=...` in Apps Script **Executions** without personal data or credentials.
+- **Stage diagnostics (`WebApp.gs`, `api/certificates.js`, `certificates-2026.repository.ts`):** surfaces sanitized `stage` codes on `GENERATION_FAILED` responses without leaking internal details.
 
 Local verification: `npm.cmd test -- src/__tests__/certificate-2026-pdf.test.ts src/__tests__/certificates-admin.test.tsx tests/certificates-relay.test.js` on Windows (use `npm` elsewhere). Simulated services do not establish live Google permissions or PDF layout.
 
