@@ -1,563 +1,472 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useAuth } from '../../../application/context/AuthContext';
 import { Icon } from '../../components/common/Icon';
-import { useOrganizers } from '../../../application/hooks/useOrganizers';
-import { useParticipantCertificates } from '../../../application/hooks/useParticipantCertificates';
-import { Organizer } from '../../../domain/models/organizer.model';
-import { ParticipantCertificate } from '../../../domain/models/participant-certificate.model';
-import { appsScriptOrganizerRepository } from '../../../infrastructure/repositories/apps-script-organizer.repository';
-import { appsScriptParticipantCertificateRepository } from '../../../infrastructure/repositories/apps-script-participant-certificate.repository';
-import { CertificateGenerationItem } from '../../../domain/repositories/organizer.repository';
-import { GOOGLE_SHEETS_CONFIG, GOOGLE_DRIVE_CONFIG } from '../../../infrastructure/config/endpoints.config';
-import { AREA_DIRECTOR_ROLE_KEY, OrgEmissionType } from '../../../domain/models/certificate-type.model';
-import { filterCertificateRecords, getBulkCertificateTargets } from './certificate-table.utils';
-import {
-  CertificateStatusCards,
-  CertificateFilters,
-  CertificateTable,
-  CertificateTableSkeleton,
-  GenerateBatchModal,
-  EmptyStatePending,
-} from './components';
+import { requestCertificates, type Recipient } from '../../../infrastructure/repositories/certificates-2026.repository';
+import { CertificateStatusCards } from './components/CertificateStatusCards';
+import './certificates-2026.css';
 
-async function runChunksWithConcurrency<T>(
-  tasks: (() => Promise<T>)[],
-  concurrency: number,
-  onComplete: (result: T, index: number) => void,
-  shouldCancel: () => boolean,
-  onError?: (err: unknown, index: number) => void,
-): Promise<void> {
-  let nextIndex = 0;
+export const groups = [
+  { name: 'Participantes y puestos', shortLabel: 'participantes', icon: 'award' as const, labels: ['participante', 'primer_puesto', 'segundo_puesto', 'tercer_puesto'] },
+  { name: 'Organización', shortLabel: 'organización', icon: 'users' as const, labels: ['organizador', 'director', 'coordinador', 'voluntario'] },
+  { name: 'Mentores, jurados y ponentes', shortLabel: 'invitados', icon: 'mic' as const, labels: ['mentor', 'jurado', 'ponente'] },
+];
 
-  async function runNext(): Promise<void> {
-    while (nextIndex < tasks.length) {
-      if (shouldCancel()) return;
-      const idx = nextIndex++;
-      try {
-        const result = await tasks[idx]();
-        onComplete(result, idx);
-      } catch (err) {
-        if (onError) {
-          onError(err, idx);
-        }
-      }
-    }
-  }
+const BATCH_SIZE = 5;
 
-  const workers = Array.from(
-    { length: Math.min(concurrency, tasks.length) },
-    () => runNext(),
-  );
-  await Promise.all(workers);
+function title(label: string) {
+  return (label.charAt(0).toUpperCase() + label.slice(1)).replace(/_/g, ' ');
 }
 
-export const CertificatesPage: React.FC = () => {
-  const { organizers, loading: loadingOrganizers, error: errorOrganizers, refetch: refetchOrganizers } = useOrganizers();
-  const { participants, loading: loadingParticipants, error: errorParticipants, refetch: refetchParticipants } = useParticipantCertificates();
+function belongs(row: Recipient, group: typeof groups[number]) {
+  return row.label !== null && group.labels.includes(row.label);
+}
 
-  useEffect(() => {
-    document.title = 'Gestión de Certificados - Innovathon Manager';
-    try {
-      localStorage.removeItem('innovathon_cert_drive_folder_id');
-    } catch {
-      // Ignore if localStorage is unavailable
-    }
-  }, []);
+interface PanelProps {
+  group: typeof groups[number];
+  rows: Recipient[];
+  busy: boolean;
+  onGenerate: (ids: string[]) => void;
+  onRefresh?: () => void;
+}
 
-  const [activeTab, setActiveTab] = useState<'organizers' | 'participants' | 'speakers' | 'sponsors'>('organizers');
-  const driveFolderId = GOOGLE_DRIVE_CONFIG.certificatesFolderId;
+export function CertificatePanel({ group, rows, busy, onGenerate, onRefresh }: PanelProps) {
+  const [label, setLabel] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'ready' | 'done' | 'omitted'>('all');
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
+  const [confirm, setConfirm] = useState(false);
 
-  // Filters state
-  const [search, setSearch] = useState('');
-  const [roleFilters, setRoleFilters] = useState<Set<string>>(new Set());
-  const [areaFilters, setAreaFilters] = useState<Set<string>>(new Set());
-  const [sendFilter, setSendFilter] = useState<'all' | 'yes' | 'no'>('all');
-  const [toggleErrors, setToggleErrors] = useState<Record<string, string>>({});
+  const section = useMemo(() => rows.filter(row => belongs(row, group)), [rows, group]);
+  const generatedCount = section.filter(row => row.generated).length;
+  const pendingCount = section.filter(row => row.marked && !row.generated).length;
+  const omittedCount = section.filter(row => !row.marked && !row.generated).length;
 
-  // Datasets state
-  const [orgState, setOrgState] = useState<Organizer[]>([]);
-  const [partState, setPartState] = useState<ParticipantCertificate[]>([]);
-
-  // Sub-lists derived from orgState
-  const areaDirectorState = useMemo(
-    () => orgState.filter((o) => o.role.toLowerCase() === AREA_DIRECTOR_ROLE_KEY),
-    [orgState]
-  );
-
-  const orgVolState = useMemo(
-    () => orgState.filter((o) => o.role.toLowerCase() !== AREA_DIRECTOR_ROLE_KEY),
-    [orgState]
-  );
-
-  // Per-person emission type preference for the Org/Vol section
-  const emissionTypeMap = useMemo(() => Object.fromEntries(
-    orgState.filter(o => o.templateType === 'organizer' || o.templateType === 'volunteer')
-      .map(o => [o.identifier, o.templateType as OrgEmissionType])
-  ), [orgState]);
-  const [savingTemplateIds, setSavingTemplateIds] = useState<Set<string>>(new Set());
-  const [templateErrors, setTemplateErrors] = useState<Record<string, string>>({});
-
-  async function handleEmissionTypeChange(identifier: string, type: OrgEmissionType) {
-    setSavingTemplateIds(prev => new Set(prev).add(identifier));
-    setTemplateErrors(prev => ({ ...prev, [identifier]: '' }));
-    try {
-      await appsScriptOrganizerRepository.updateTemplateType(identifier, type);
-      setOrgState(prev => prev.map(o => o.identifier === identifier ? { ...o, templateType: type } : o));
-    } catch (error) {
-      setTemplateErrors(prev => ({ ...prev, [identifier]: error instanceof Error ? error.message : 'No se pudo guardar el tipo de emisión. Intenta de nuevo.' }));
-    } finally {
-      setSavingTemplateIds(prev => {
-        const next = new Set(prev);
-        next.delete(identifier);
-        return next;
-      });
-    }
-  }
-
-  // Modals state
-  const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
-  const [isProcessingBatch, setIsProcessingBatch] = useState(false);
-  const [batchSuccessNotice, setBatchSuccessNotice] = useState<string | null>(null);
-  const [isBulkUpdating, setIsBulkUpdating] = useState(false);
-  const [bulkActionTable, setBulkActionTable] = useState<'directors' | 'organizers' | 'participants' | null>(null);
-  const [regeneratingIds, setRegeneratingIds] = useState<Set<string>>(new Set());
-
-  // Sync organizers data
-  useEffect(() => {
-    setOrgState(organizers);
-  }, [organizers]);
-
-  // Sync participants data into ParticipantCertificate
-  useEffect(() => {
-    setPartState(participants);
-  }, [participants]);
-
-  // Prevent accidental page refresh while batch generation is in progress
-  useEffect(() => {
-    if (!isProcessingBatch) return;
-    const handler = (e: BeforeUnloadEvent) => { e.preventDefault(); };
-    window.addEventListener('beforeunload', handler);
-    return () => window.removeEventListener('beforeunload', handler);
-  }, [isProcessingBatch]);
-
-  // Determine current active population dataset and loading/error
-  const isOrganizersTab = activeTab === 'organizers';
-  const isParticipantsTab = activeTab === 'participants';
-  const activeSpreadsheetId = isOrganizersTab
-    ? GOOGLE_SHEETS_CONFIG.organizersSpreadsheetId
-    : GOOGLE_SHEETS_CONFIG.participantsSpreadsheetId;
-
-  const currentList = isOrganizersTab ? orgState : isParticipantsTab ? partState : [];
-  const currentLoading = isOrganizersTab ? loadingOrganizers : loadingParticipants;
-  const currentError = isOrganizersTab ? errorOrganizers : errorParticipants;
-
-  // Filter options for current active tab
-  const uniqueRoles = useMemo(
-    () => Array.from(new Set(currentList.map((item) => item.role).filter(Boolean))).sort(),
-    [currentList]
-  );
-
-  const uniqueAreasOrTeams = useMemo(() => {
-    if (isOrganizersTab) {
-      return Array.from(new Set((orgState).map((o) => o.area).filter(Boolean))).sort();
-    }
-    return Array.from(new Set((partState).map((p) => p.team).filter(Boolean))).sort();
-  }, [isOrganizersTab, orgState, partState]);
-
-  // Shared filters apply to the entire active population before it is split into tables.
-  const filtered = useMemo<Array<Organizer | ParticipantCertificate>>(() => {
-    const filters = {
-      search,
-      roles: roleFilters,
-      areas: areaFilters,
-      sendFilter,
-    };
-    if (isOrganizersTab) {
-      return filterCertificateRecords(orgState, filters, (item) => item.area);
-    }
-    if (isParticipantsTab) {
-      return filterCertificateRecords(partState, filters, (item) => item.team);
-    }
-    return [];
-  }, [isOrganizersTab, isParticipantsTab, orgState, partState, search, roleFilters, areaFilters, sendFilter]);
-
-  const filteredAreaDirectors = useMemo(
-    () => isOrganizersTab ? filtered.filter((item) => item.role.toLowerCase() === AREA_DIRECTOR_ROLE_KEY) : [],
-    [filtered, isOrganizersTab]
-  );
-  const filteredOrgVol = useMemo(
-    () => isOrganizersTab ? filtered.filter((item) => item.role.toLowerCase() !== AREA_DIRECTOR_ROLE_KEY) : [],
-    [filtered, isOrganizersTab]
-  );
-
-  // Status metrics for current list
-  const totalCount = currentList.length;
-  const generatedCount = useMemo(() => {
-    return currentList.filter((item) => {
-      const st = item.generationStatus?.trim().toLowerCase();
-      return st === 'generado' || st === 'emitido';
-    }).length;
-  }, [currentList]);
-
-  const pendingCount = useMemo(() => {
-    return currentList.filter((item) => {
-      const st = item.generationStatus?.trim().toLowerCase();
-      return item.sendCertificate && st !== 'generado' && st !== 'emitido';
-    }).length;
-  }, [currentList]);
-
-  const omittedCount = useMemo(() => {
-    return currentList.filter((item) => !item.sendCertificate).length;
-  }, [currentList]);
-
-  const readyCount = pendingCount;
-
-  const cancelBatchRef = React.useRef(false);
-
-  function handleCancelBatch() {
-    cancelBatchRef.current = true;
-    setBatchSuccessNotice('Cancelando emisión... esperando a que termine el lote en curso.');
-  }
-
-  // Toggle handlers
-  async function handleToggleSendCertificate(identifier: string, currentValue: boolean) {
-    const newValue = !currentValue;
-    setToggleErrors((prev) => ({ ...prev, [identifier]: '' }));
-
-    if (isOrganizersTab) {
-      const prevOrg = orgState.find((o) => o.identifier === identifier);
-      const isAlreadyGen = prevOrg?.generationStatus?.trim().toLowerCase() === 'generado';
-      if (isAlreadyGen) return;
-
-      setOrgState((prev) =>
-        prev.map((o) =>
-          o.identifier === identifier
-            ? { ...o, sendCertificate: newValue, generationStatus: newValue ? 'Pendiente' : '' }
-            : o
-        )
-      );
-      try {
-        await appsScriptOrganizerRepository.updateSendCertificate(identifier, newValue);
-      } catch (err) {
-        setOrgState((prev) =>
-          prev.map((o) => (o.identifier === identifier ? (prevOrg || o) : o))
-        );
-        setToggleErrors((prev) => ({
-          ...prev,
-          [identifier]: err instanceof Error ? err.message : 'Error al actualizar.',
-        }));
-      }
-    } else {
-      const prevPart = partState.find((p) => p.identifier === identifier);
-      const isAlreadyGen = prevPart?.generationStatus?.trim().toLowerCase() === 'generado';
-      if (isAlreadyGen) return;
-
-      setPartState((prev) =>
-        prev.map((p) =>
-          p.identifier === identifier
-            ? { ...p, sendCertificate: newValue, generationStatus: newValue ? 'Pendiente' : '' }
-            : p
-        )
-      );
-      try {
-        await appsScriptParticipantCertificateRepository.updateSendCertificate(identifier, newValue);
-      } catch (err) {
-        setPartState((prev) =>
-          prev.map((p) => (p.identifier === identifier ? (prevPart || p) : p))
-        );
-        setToggleErrors((prev) => ({
-          ...prev,
-          [identifier]: err instanceof Error ? err.message : 'Error al actualizar.',
-        }));
-      }
-    }
-  }
-
-  // Each table passes only its filtered rows; the repository persists each action in one Sheet request.
-  async function handleBulkUpdateTable(
-    targets: Array<Organizer | ParticipantCertificate>,
-    select: boolean,
-    table: 'directors' | 'organizers' | 'participants'
-  ) {
-    const eligibleTargets = getBulkCertificateTargets(targets, select);
-    const ids = eligibleTargets.map((item) => item.identifier);
-    if (ids.length === 0 || isBulkUpdating) return;
-
-    const previousOrgState = [...orgState];
-    const previousPartState = [...partState];
-
-    setIsBulkUpdating(true);
-    setBulkActionTable(table);
-    if (isOrganizersTab) {
-      const idSet = new Set(ids);
-      setOrgState((prev) =>
-        prev.map((o) =>
-          idSet.has(o.identifier)
-            ? {
-                ...o,
-                sendCertificate: select,
-                generationStatus: select ? 'Pendiente' : '',
-              }
-            : o
-        )
-      );
-      try {
-        const updatedCount = await appsScriptOrganizerRepository.updateBulkSendCertificate(ids, select);
-        const label = table === 'directors' ? 'directores de área' : 'organizadores y voluntarios';
-        setBatchSuccessNotice(`${select ? 'Se seleccionaron' : 'Se desmarcaron'} ${updatedCount} ${label}.`);
-        setTimeout(() => setBatchSuccessNotice(null), 4000);
-      } catch (err) {
-        setOrgState(previousOrgState);
-        setBatchSuccessNotice(`Error al actualizar en Google Sheet: ${err instanceof Error ? err.message : 'Fallo'}`);
-        setTimeout(() => setBatchSuccessNotice(null), 6000);
-      } finally {
-        setIsBulkUpdating(false);
-        setBulkActionTable(null);
-      }
-    } else {
-      const idSet = new Set(ids);
-      setPartState((prev) =>
-        prev.map((p) =>
-          idSet.has(p.identifier)
-            ? {
-                ...p,
-                sendCertificate: select,
-                generationStatus: select ? 'Pendiente' : '',
-              }
-            : p
-        )
-      );
-      try {
-        const updatedCount = await appsScriptParticipantCertificateRepository.updateBulkSendCertificate(ids, select);
-        setBatchSuccessNotice(`${select ? 'Se seleccionaron' : 'Se desmarcaron'} ${updatedCount} participantes.`);
-        setTimeout(() => setBatchSuccessNotice(null), 4000);
-      } catch (err) {
-        setPartState(previousPartState);
-        setBatchSuccessNotice(`Error al actualizar en Google Sheet: ${err instanceof Error ? err.message : 'Fallo'}`);
-        setTimeout(() => setBatchSuccessNotice(null), 6000);
-      } finally {
-        setIsBulkUpdating(false);
-        setBulkActionTable(null);
-      }
-    }
-  }
-
-  async function handleRegenerateCertificate(identifier: string) {
-    setRegeneratingIds((prev) => new Set(prev).add(identifier));
-    if (isOrganizersTab) {
-      try {
-        await appsScriptOrganizerRepository.regenerateCertificate(identifier);
-        setOrgState((prev) =>
-          prev.map((o) =>
-            o.identifier === identifier
-              ? { ...o, sendCertificate: true, generationStatus: 'Pendiente', drivePdfUrl: undefined }
-              : o
-          )
-        );
-        setBatchSuccessNotice('Certificado reiniciado a Pendiente para volver a emitir.');
-        setTimeout(() => setBatchSuccessNotice(null), 5000);
-      } catch (err) {
-        setBatchSuccessNotice(`Error al reiniciar certificado: ${err instanceof Error ? err.message : 'Fallo'}`);
-        setTimeout(() => setBatchSuccessNotice(null), 6000);
-      } finally {
-        setRegeneratingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(identifier);
-          return next;
-        });
-      }
-    } else {
-      try {
-        await appsScriptParticipantCertificateRepository.regenerateCertificate(identifier);
-        setPartState((prev) =>
-          prev.map((p) =>
-            p.identifier === identifier
-              ? { ...p, sendCertificate: true, generationStatus: 'Pendiente', drivePdfUrl: undefined }
-              : p
-          )
-        );
-        setBatchSuccessNotice('Certificado reiniciado a Pendiente para volver a emitir.');
-        setTimeout(() => setBatchSuccessNotice(null), 5000);
-      } catch (err) {
-        setBatchSuccessNotice(`Error al reiniciar certificado: ${err instanceof Error ? err.message : 'Fallo'}`);
-        setTimeout(() => setBatchSuccessNotice(null), 6000);
-      } finally {
-        setRegeneratingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(identifier);
-          return next;
-        });
-      }
-    }
-  }
-
-  function handleRoleFilterChange(role: string, checked: boolean) {
-    setRoleFilters((current) => {
-      const next = new Set(current);
-      if (checked) next.add(role);
-      else next.delete(role);
-      return next;
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return section.filter(row => {
+      if (label && label !== row.label) return false;
+      if (statusFilter === 'done' && !row.generated) return false;
+      if (statusFilter === 'ready' && (!row.marked || row.generated)) return false;
+      if (statusFilter === 'omitted' && (row.marked || row.generated)) return false;
+      if (!q) return true;
+      return `${row.id} ${row.name} ${row.area} ${row.role}`.toLowerCase().includes(q);
     });
+  }, [section, label, statusFilter, query]);
+
+  const eligible = visible.filter(row => row.marked && !row.generated).map(row => row.id);
+  const ids = eligible.filter(id => selected.includes(id));
+  const selectedRows = visible.filter(row => ids.includes(row.id));
+  const all = eligible.length > 0 && ids.length === eligible.length;
+  const hasFilters = Boolean(label || statusFilter !== 'all' || query.trim());
+
+  const clearFilters = () => {
+    setLabel('');
+    setStatusFilter('all');
+    setQuery('');
+    setSelected([]);
+  };
+
+  return (
+    <div aria-label={group.name}>
+      <CertificateStatusCards
+        totalCount={section.length}
+        pendingCount={pendingCount}
+        generatedCount={generatedCount}
+        omittedCount={omittedCount}
+        populationLabel={group.shortLabel}
+      />
+
+      <div className="filter-panel">
+        <div className="filter-top-row">
+          <div className="filter-input" style={{ flex: 1, maxWidth: '420px' }}>
+            <Icon name="search" />
+            <input
+              type="search"
+              aria-label="Buscar por nombre, ID o área"
+              placeholder="Buscar por nombre, ID o área..."
+              disabled={busy || confirm}
+              value={query}
+              onChange={event => { setQuery(event.target.value); setSelected([]); }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', marginLeft: 'auto', alignItems: 'center', flexWrap: 'wrap' }}>
+            {onRefresh && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={onRefresh}
+                disabled={busy || confirm}
+                title="Recargar padrón desde Google Sheets"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                <span className={busy ? 'spinning' : ''} style={{ display: 'inline-flex' }}>
+                  <Icon name="refresh" />
+                </span>
+                <span>Actualizar padrón</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className={`btn ${ids.length > 0 && !busy && !confirm ? 'btn-primary' : 'btn-secondary btn-disabled'}`}
+              disabled={busy || confirm || !ids.length}
+              onClick={() => setConfirm(true)}
+            >
+              <Icon name="award" />
+              <span>Generar PDF ({ids.length})</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="filter-select-row">
+          <div className="filter-select-field">
+            <span className="filter-chip-label">Diseño</span>
+            <div className="filter-seg cert-2026-designs" role="group" aria-label="Filtrar por diseño">
+              {['', ...group.labels].map(value => (
+                <button
+                  key={value}
+                  type="button"
+                  disabled={busy || confirm}
+                  className={`filter-seg-btn${label === value ? ' active' : ''}`}
+                  aria-pressed={label === value}
+                  onClick={() => { setLabel(value); setSelected([]); }}
+                >
+                  {value ? title(value) : 'Todos'} ({section.filter(row => !value || row.label === value).length})
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="filter-select-field">
+            <span className="filter-chip-label">Estado</span>
+            <div className="filter-seg" role="group" aria-label="Filtrar por estado">
+              {([
+                ['all', 'Todos'],
+                ['ready', 'Pendientes'],
+                ['done', 'Generados'],
+                ['omitted', 'Sin marcar'],
+              ] as const).map(([value, text]) => (
+                <button
+                  key={value}
+                  type="button"
+                  disabled={busy || confirm}
+                  className={`filter-seg-btn${statusFilter === value ? ' active' : ''}`}
+                  onClick={() => { setStatusFilter(value); setSelected([]); }}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {hasFilters && (
+            <button
+              type="button"
+              className="filter-chip"
+              disabled={busy || confirm}
+              style={{
+                marginLeft: 'auto',
+                borderColor: 'var(--status-danger-border)',
+                color: 'var(--status-danger-text)',
+                backgroundColor: 'var(--status-danger-bg)',
+              }}
+              onClick={clearFilters}
+            >
+              Limpiar filtros
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="content-box">
+        <div className="table-container certificate-table-container">
+          <div className="table-bulk-toolbar">
+            <span className="table-bulk-info">
+              Seleccionados para generar: <strong>{ids.length} de {eligible.length} habilitados</strong> (solo filas con <strong>GENERAR PDF</strong> marcado en la hoja)
+            </span>
+            <div className="table-bulk-actions">
+              <button
+                type="button"
+                className="btn-link-action"
+                disabled={busy || confirm || !eligible.length || all}
+                onClick={() => setSelected(eligible)}
+              >
+                <Icon name="check" size={14} />
+                <span>Seleccionar habilitados ({eligible.length})</span>
+              </button>
+              <button
+                type="button"
+                className="btn-link-action"
+                disabled={busy || confirm || !ids.length}
+                onClick={() => setSelected([])}
+              >
+                <Icon name="x" size={14} />
+                <span>Limpiar selección ({ids.length})</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="cert-2026-scroll">
+            <table className="table-mock certificate-table">
+              <thead>
+                <tr>
+                  <th style={{ width: '44px', textAlign: 'center' }}>
+                    <input
+                      type="checkbox"
+                      aria-label="Seleccionar filas habilitadas visibles"
+                      checked={all}
+                      disabled={busy || confirm || !eligible.length}
+                      onChange={() => setSelected(all ? [] : eligible)}
+                    />
+                  </th>
+                  <th style={{ width: '150px' }}>ID</th>
+                  <th>Nombre completo</th>
+                  <th style={{ width: '160px' }}>Certificado</th>
+                  <th style={{ width: '180px' }}>Área o puesto</th>
+                  <th style={{ width: '190px' }}>Estado Drive</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visible.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="certificate-table-empty">
+                      No hay registros que coincidan con esta selección.
+                    </td>
+                  </tr>
+                )}
+                {visible.map(row => {
+                  const isEligible = eligible.includes(row.id);
+                  const isChecked = ids.includes(row.id);
+                  return (
+                    <tr key={row.id} className={isChecked ? 'row-selected' : ''}>
+                      <td style={{ textAlign: 'center' }}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Seleccionar ${row.name} (${row.id})`}
+                          disabled={busy || confirm || !isEligible}
+                          checked={isChecked}
+                          onChange={event => setSelected(event.target.checked ? [...ids, row.id] : ids.filter(id => id !== row.id))}
+                        />
+                      </td>
+                      <td>
+                        <span className="cell-monospace">{row.id}</span>
+                      </td>
+                      <td style={{ fontWeight: 600 }}>{row.name}</td>
+                      <td>{row.label ? title(row.label) : '—'}</td>
+                      <td>{row.area || '—'}</td>
+                      <td>
+                        <div className="certificate-generation-cell">
+                          {row.generated ? (
+                            <span className="badge badge-success" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                              <Icon name="checkCircle" size={12} />
+                              <span>Generado</span>
+                            </span>
+                          ) : row.marked ? (
+                            <span className="badge" style={{ backgroundColor: '#fef3c7', color: '#b45309', border: '1px solid #fde68a', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                              <Icon name="clock" size={12} />
+                              <span>Pendiente</span>
+                            </span>
+                          ) : (
+                            <span className="status-badge status-excluded">
+                              <span className="status-dot gray" />
+                              Sin marcar
+                            </span>
+                          )}
+                          {row.url && (
+                            <div className="certificate-generation-actions">
+                              <a
+                                href={row.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="btn-secondary-link certificate-pdf-link"
+                                title="Abrir PDF generado en Google Drive"
+                              >
+                                <span>Ver PDF</span>
+                                <Icon name="externalLink" size={12} />
+                              </a>
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {confirm && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setConfirm(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="batch-modal-title"
+        >
+          <div className="modal-card" onClick={e => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-header-icon">
+                <Icon name="award" size={24} />
+              </div>
+              <div>
+                <h2 id="batch-modal-title" className="modal-title">
+                  Generar certificados en Google Drive
+                </h2>
+                <p className="modal-subtitle">
+                  Se crearán en PDF en las carpetas definitivas de <strong>{group.name}</strong>.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setConfirm(false)}
+                aria-label="Cerrar modal"
+              >
+                <Icon name="x" size={18} />
+              </button>
+            </div>
+
+            <div className="modal-body">
+              <div className="batch-stats-grid">
+                <div className="batch-stat-card">
+                  <span className="batch-stat-number">{ids.length}</span>
+                  <span className="batch-stat-label">PDF a generar</span>
+                </div>
+              </div>
+
+              <div className="batch-preview-list-header">
+                <span>{group.name} seleccionados ({ids.length})</span>
+              </div>
+
+              <div className="batch-preview-list">
+                {selectedRows.map(row => (
+                  <div key={row.id} className="batch-preview-item">
+                    <div className="batch-item-info">
+                      <span className="batch-item-name">{row.name}</span>
+                      <span className="batch-item-meta">
+                        {row.id} • {row.label ? title(row.label) : row.role} {row.area ? `• ${row.area}` : ''}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="batch-notice-box">
+                <Icon name="info" size={18} />
+                <div>
+                  Los lotes se procesan de {BATCH_SIZE} en {BATCH_SIZE} para evitar esperas largas y actualizar el progreso en vivo. Al confirmar se escribirán <strong>ESTADO PDF</strong> y <strong>URL PDF</strong> en la hoja.
+                </div>
+              </div>
+            </div>
+
+            <div className="modal-footer">
+              <button type="button" className="btn btn-secondary" onClick={() => setConfirm(false)}>
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy}
+                onClick={() => {
+                  setConfirm(false);
+                  setSelected([]);
+                  onGenerate(ids);
+                }}
+              >
+                <Icon name="checkCircle" size={16} />
+                <span>Confirmar y generar ({ids.length})</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Roster({ token }: { token: string }) {
+  const [rows, setRows] = useState<Recipient[]>([]);
+  const [group, setGroup] = useState(groups[0]);
+  const [loading, setLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const [progress, setProgress] = useState('');
+  const [notice, setNotice] = useState('');
+  const [noticeIsError, setNoticeIsError] = useState(false);
+  const [error, setError] = useState('');
+  const running = useRef<AbortController | null>(null);
+  const cancelRef = useRef(false);
+
+  useEffect(() => {
+    document.title = 'Gestión de certificados - Innovathon Manager';
+    const load = new AbortController();
+    setLoading(true);
+    setRows([]);
+    setError('');
+    requestCertificates(token, undefined, load.signal)
+      .then(data => { if (!load.signal.aborted) setRows(data); })
+      .catch(reason => { if (!load.signal.aborted) setError(reason.message); })
+      .finally(() => { if (!load.signal.aborted) setLoading(false); });
+    return () => load.abort();
+  }, [token, revision]);
+
+  useEffect(() => () => running.current?.abort(), []);
+
+  function handleCancel() {
+    cancelRef.current = true;
+    running.current?.abort();
   }
 
-  function handleAreaFilterChange(area: string, checked: boolean) {
-    setAreaFilters((current) => {
-      const next = new Set(current);
-      if (checked) next.add(area);
-      else next.delete(area);
-      return next;
-    });
-  }
-
-  function handleClearFilters() {
-    setSearch('');
-    setRoleFilters(new Set());
-    setAreaFilters(new Set());
-    setSendFilter('all');
-  }
-
-  function handleTabChange(tab: 'organizers' | 'participants' | 'speakers' | 'sponsors') {
-    setActiveTab(tab);
-    handleClearFilters();
-  }
-
-  async function handleConfirmBatch() {
-    const targets = currentList.filter(
-      (item) => item.sendCertificate && !['generado', 'emitido'].includes(item.generationStatus?.trim().toLowerCase() || '')
-    );
-    if (targets.length === 0) {
-      setIsBatchModalOpen(false);
-      setBatchSuccessNotice('No hay personas pendientes para emitir certificados.');
-      setTimeout(() => setBatchSuccessNotice(null), 4000);
-      return;
-    }
-
-    const missingTypes = isOrganizersTab
-      ? targets.filter(item => item.role.toLowerCase() !== AREA_DIRECTOR_ROLE_KEY && !emissionTypeMap[item.identifier])
-      : [];
-    if (savingTemplateIds.size || missingTypes.length) {
-      setIsBatchModalOpen(false);
-      setBatchSuccessNotice(savingTemplateIds.size
-        ? 'Espera a que termine de guardarse el tipo de emisión antes de generar.'
-        : `Selecciona el tipo de emisión para ${missingTypes.map(item => item.fullName).join(', ')} antes de generar.`);
-      return;
-    }
-
-    const allItems: CertificateGenerationItem[] = targets.map((item) => {
-      return {
-        identifier: item.identifier,
-        fullName: item.fullName,
-        role: item.role,
-        templateType: isParticipantsTab
-          ? 'participant'
-          : item.role.toLowerCase() === AREA_DIRECTOR_ROLE_KEY
-            ? 'area_director'
-            : emissionTypeMap[item.identifier],
-        area: isOrganizersTab ? (item as Organizer).area : (item as ParticipantCertificate).team,
-      };
-    });
-
-    const CHUNK_SIZE = 5;
-    const CONCURRENCY = 3;
-    const totalChunks = Math.ceil(allItems.length / CHUNK_SIZE);
-    cancelBatchRef.current = false;
-
-    setIsProcessingBatch(true);
-    setIsBatchModalOpen(false);
-
-    // Build task array: each task is a function that processes one chunk
-    const tasks: (() => Promise<{ generatedCount: number; results?: Array<{ identifier: string; pdfUrl?: string }> }>)[] = [];
-    for (let i = 0; i < allItems.length; i += CHUNK_SIZE) {
-      const chunk = allItems.slice(i, i + CHUNK_SIZE);
-      tasks.push(() =>
-        isOrganizersTab
-          ? appsScriptOrganizerRepository.generateCertificates(chunk)
-          : appsScriptParticipantCertificateRepository.generateCertificates(chunk)
-      );
-    }
-
-    let completedCount = 0;
-    let totalGenerated = 0;
-    const chunkErrors: string[] = [];
-
+  async function generate(ids: string[]) {
+    if (running.current || !ids.length) return;
+    const controller = new AbortController();
+    running.current = controller;
+    cancelRef.current = false;
+    setNotice('');
+    setNoticeIsError(false);
+    let completed = 0;
+    let warnings = 0;
+    const labelById = new Map(rows.map(row => [row.id, row.label || '']));
+    // Group by design label so each batch reuses a single temporary Slides copy per design.
+    const orderedIds = [...ids].sort((a, b) => (labelById.get(a) || '').localeCompare(labelById.get(b) || ''));
+    const totalBatches = Math.ceil(orderedIds.length / BATCH_SIZE);
     try {
-      await runChunksWithConcurrency(
-        tasks,
-        CONCURRENCY,
-        (result, _idx) => {
-          totalGenerated += result.generatedCount;
-          completedCount++;
-
-          setBatchSuccessNotice(
-            `Generando certificados... (${completedCount} de ${totalChunks} lotes completados)`
-          );
-
-          const generatedMap = new Map<string, string>();
-          (result.results || []).forEach((res) => {
-            if (res.pdfUrl) {
-              generatedMap.set(res.identifier, res.pdfUrl);
-            }
-          });
-
-          if (isOrganizersTab) {
-            setOrgState((prev) =>
-              prev.map((o) =>
-                generatedMap.has(o.identifier)
-                  ? { ...o, generationStatus: 'Generado', drivePdfUrl: generatedMap.get(o.identifier) }
-                  : o
-              )
-            );
-          } else {
-            setPartState((prev) =>
-              prev.map((p) =>
-                generatedMap.has(p.identifier)
-                  ? { ...p, generationStatus: 'Generado', drivePdfUrl: generatedMap.get(p.identifier) }
-                  : p
-              )
-            );
-          }
-        },
-        () => cancelBatchRef.current,
-        (err) => {
-          chunkErrors.push(err instanceof Error ? err.message : 'Error desconocido');
-        },
-      );
-
-      if (cancelBatchRef.current) {
-        setBatchSuccessNotice(
-          `Generación cancelada por el usuario. Se emitieron ${totalGenerated} certificados antes de cancelar.`
-        );
-        setTimeout(() => setBatchSuccessNotice(null), 7000);
-      } else if (chunkErrors.length > 0 && totalGenerated === 0) {
-        setBatchSuccessNotice(
-          `Error en la generación: ${chunkErrors[0]}. Revisa la conexión y el despliegue.`
-        );
-        setTimeout(() => setBatchSuccessNotice(null), 8000);
-      } else if (chunkErrors.length > 0) {
-        setBatchSuccessNotice(
-          `Proceso parcial: Se generaron ${totalGenerated} certificados, pero ${chunkErrors.length} lote(s) no pudieron completarse.`
-        );
-        setTimeout(() => setBatchSuccessNotice(null), 8000);
+      for (let i = 0; i < orderedIds.length; i += BATCH_SIZE) {
+        if (controller.signal.aborted || cancelRef.current) break;
+        const batchNumber = Math.floor(i / BATCH_SIZE) + 1;
+        const slice = orderedIds.slice(i, i + BATCH_SIZE);
+        setProgress(`Generando lote ${batchNumber} de ${totalBatches} (${i + 1}–${Math.min(orderedIds.length, i + BATCH_SIZE)} de ${orderedIds.length})…`);
+        const report = await requestCertificates(token, slice, controller.signal);
+        completed += report.generated + report.recovered + report.skipped;
+        warnings += report.warnings;
+        if (report.failed) {
+          throw new Error('Hubo errores de generación. Revisa las filas pendientes en la hoja.');
+        }
+      }
+      if (cancelRef.current) {
+        setNoticeIsError(false);
+        setNotice(`Generación detenida. PDF confirmados: ${completed} de ${ids.length}.`);
       } else {
-        setBatchSuccessNotice(
-          `¡Proceso completado! Se generaron ${totalGenerated} certificados en Google Drive.`
-        );
-        setTimeout(() => setBatchSuccessNotice(null), 6000);
+        setNoticeIsError(false);
+        setNotice(`¡Proceso completado! PDF confirmados: ${completed} de ${ids.length}.${warnings ? ' Revisa las copias temporales.' : ''}`);
       }
-    } catch (err) {
-      setBatchSuccessNotice(
-        `Generación interrumpida: ${err instanceof Error ? err.message : 'Error desconocido'}. Los generados previamente quedaron guardados.`
-      );
-      setTimeout(() => setBatchSuccessNotice(null), 8000);
+    } catch (reason) {
+      setNoticeIsError(true);
+      setNotice(`PDF confirmados: ${completed} de ${ids.length}. ${reason instanceof Error ? reason.message : 'Operación interrumpida.'}`);
     } finally {
-      setIsProcessingBatch(false);
+      running.current = null;
+      setProgress('');
+      if (completed > 0) {
+        setLoading(true);
+        setRevision(value => value + 1);
+      }
     }
   }
 
-  const hasFiltersApplied = Boolean(
-    roleFilters.size > 0 || areaFilters.size > 0 || sendFilter !== 'all' || search
-  );
-  const isBatchNoticeError = /^(Error|Generación interrumpida|Selecciona|Espera|Proceso parcial)/.test(batchSuccessNotice || '');
+  const invalid = rows.filter(row => !groups.some(item => belongs(row, item)));
+  const busy = loading || Boolean(progress);
 
   return (
     <>
@@ -565,20 +474,21 @@ export const CertificatesPage: React.FC = () => {
         <div>
           <h1 className="page-title">Gestión de certificados</h1>
           <p className="page-subtitle">
-            Supervisa la configuración y emisión automática de certificados en PDF guardados en Google Drive.
+            Supervisa el padrón y genera certificados en PDF guardados en Google Drive.
           </p>
         </div>
         <div className="page-actions" style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <a
-            href={`https://drive.google.com/drive/folders/${encodeURIComponent(driveFolderId)}`}
-            target="_blank"
-            rel="noreferrer"
+          <button
+            type="button"
             className="btn btn-secondary"
-            title="Abrir carpeta de certificados en Google Drive"
+            disabled={busy}
+            onClick={() => { setNotice(''); setNoticeIsError(false); setRevision(value => value + 1); }}
           >
-            <Icon name="folder" />
-            <span>Abrir en Drive ↗</span>
-          </a>
+            <span className={loading ? 'spinning' : ''} style={{ display: 'inline-flex' }}>
+              <Icon name="refresh" />
+            </span>
+            <span>{loading ? 'Cargando…' : 'Actualizar padrón'}</span>
+          </button>
           <Link to="/" className="btn btn-secondary">
             <Icon name="arrowLeft" />
             <span>Volver al panel</span>
@@ -586,281 +496,95 @@ export const CertificatesPage: React.FC = () => {
         </div>
       </div>
 
-      {isProcessingBatch ? (
+      {progress ? (
         <div className="notice-banner certificate-batch-progress" role="status">
           <div className="certificate-batch-progress-message">
             <span className="spinning certificate-batch-progress-icon">
               <Icon name="refresh" size={18} />
             </span>
-            <span style={{ fontWeight: 600 }}>
-              {batchSuccessNotice || 'Emitiendo certificados en Google Drive...'}
-            </span>
+            <span style={{ fontWeight: 600 }}>{progress}</span>
           </div>
           <button
             type="button"
             className="btn btn-secondary btn-sm certificate-batch-cancel"
-            onClick={handleCancelBatch}
+            onClick={handleCancel}
           >
             Cancelar emisión
           </button>
         </div>
-      ) : batchSuccessNotice && (
-        <div className={`notice-banner ${isBatchNoticeError ? 'certificate-notice-error' : 'notice-success'}`} role={isBatchNoticeError ? 'alert' : 'status'}>
-          <Icon name={isBatchNoticeError ? 'alertCircle' : 'checkCircle'} />
-          <span>{batchSuccessNotice}</span>
+      ) : notice ? (
+        <div
+          className={`notice-banner ${noticeIsError ? 'certificate-notice-error' : 'notice-success'}`}
+          role={noticeIsError ? 'alert' : 'status'}
+        >
+          <Icon name={noticeIsError ? 'alertCircle' : 'checkCircle'} />
+          <span>{notice}</span>
+        </div>
+      ) : null}
+
+      {error && (
+        <div className="notice-banner certificate-notice-error" role="alert">
+          <Icon name="alertCircle" />
+          <span>{error}</span>
         </div>
       )}
 
-      {/* Tabs de población (Organizadores vs Participantes) */}
-      <div className="cert-population-tabs" role="tablist" aria-label="Tipo de certificado">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'organizers'}
-          className={`cert-tab-btn${activeTab === 'organizers' ? ' active' : ''}`}
-          onClick={() => handleTabChange('organizers')}
-        >
-          <Icon name="users" size={18} />
-          <span>Organizadores</span>
-          <span className="cert-tab-badge">{orgState.length}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'participants'}
-          className={`cert-tab-btn${activeTab === 'participants' ? ' active' : ''}`}
-          onClick={() => handleTabChange('participants')}
-        >
-          <Icon name="award" size={18} />
-          <span>Participantes</span>
-          <span className="cert-tab-badge">{partState.length}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'speakers'}
-          className={`cert-tab-btn${activeTab === 'speakers' ? ' active' : ''} cert-tab-btn-pending`}
-          onClick={() => handleTabChange('speakers')}
-        >
-          <Icon name="mic" size={18} />
-          <span>Speakers</span>
-          <span className="cert-tab-badge cert-tab-badge-pending">Próx.</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'sponsors'}
-          className={`cert-tab-btn${activeTab === 'sponsors' ? ' active' : ''} cert-tab-btn-pending`}
-          onClick={() => handleTabChange('sponsors')}
-        >
-          <Icon name="star" size={18} />
-          <span>Auspicios</span>
-          <span className="cert-tab-badge cert-tab-badge-pending">Próx.</span>
-        </button>
+      {invalid.length > 0 && (
+        <div className="notice-banner certificate-notice-error" role="alert">
+          <Icon name="alertCircle" />
+          <span>Revisa el rol o puesto en la hoja: {invalid.map(row => row.id).join(', ')}.</span>
+        </div>
+      )}
+
+      <div className="cert-population-tabs" role="tablist" aria-label="Secciones de certificados">
+        {groups.map(item => (
+          <button
+            key={item.name}
+            type="button"
+            role="tab"
+            disabled={busy}
+            aria-selected={group === item}
+            className={`cert-tab-btn${group === item ? ' active' : ''}`}
+            onClick={() => setGroup(item)}
+          >
+            <Icon name={item.icon} size={18} />
+            <span>{item.name}</span>
+            <span className="cert-tab-badge">{rows.filter(row => belongs(row, item)).length}</span>
+          </button>
+        ))}
       </div>
 
-      {/* Tarjetas de estado / métricas */}
-      {(isOrganizersTab || isParticipantsTab) && (
-        <CertificateStatusCards
-          totalCount={totalCount}
-          pendingCount={pendingCount}
-          generatedCount={generatedCount}
-          omittedCount={omittedCount}
-          populationLabel={isOrganizersTab ? 'organizadores' : 'participantes'}
-        />
-      )}
-
-      {/* Panel de filtros y control de lote */}
-      {(isOrganizersTab || isParticipantsTab) && (
-          <CertificateFilters
-          search={search}
-          onSearchChange={setSearch}
-          uniqueRoles={uniqueRoles}
-          roleFilters={roleFilters}
-          onRoleFilterChange={handleRoleFilterChange}
-          uniqueAreas={uniqueAreasOrTeams}
-          areaFilters={areaFilters}
-          onAreaFilterChange={handleAreaFilterChange}
-          sendFilter={sendFilter}
-          onSendFilterChange={setSendFilter}
-          onClearFilters={handleClearFilters}
-          readyCount={readyCount}
-          onOpenBatchModal={() => setIsBatchModalOpen(true)}
-          hasFiltersApplied={hasFiltersApplied}
-          showFilters={!currentLoading && !currentError && currentList.length > 0}
-          roleFilterLabel={isOrganizersTab ? 'Rol' : 'Reto / Eje'}
-          areaFilterLabel={isOrganizersTab ? 'Área' : 'Institución'}
-          spreadsheetId={activeSpreadsheetId}
-            isBulkUpdating={isBulkUpdating || isProcessingBatch}
-          onRefresh={() => {
-            if (isOrganizersTab) {
-              refetchOrganizers();
-            } else {
-              refetchParticipants();
-            }
-          }}
-          isLoading={currentLoading}
-        />
-      )}
-
-      {/* Contenido principal: Tabla o estados vacíos */}
-
-      {/* Sección 1 — Directores de Área (solo en tab organizadores) */}
-      {isOrganizersTab && areaDirectorState.length > 0 && (
-        <div className="content-box" style={{ marginBottom: '16px' }}>
-          <div className="cert-section-header">
-            <div className="cert-section-label cert-section-label-director">
-              <Icon name="shield" size={14} />
-              <h2>Directores de Área</h2>
-            </div>
-            <span className="cert-section-count">
-              {hasFiltersApplied ? `${filteredAreaDirectors.length} de ${areaDirectorState.length}` : areaDirectorState.length} persona{areaDirectorState.length !== 1 ? 's' : ''}
+      {loading ? (
+        <div className="content-box" role="status">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '24px', color: 'var(--text-secondary)' }}>
+            <span className="spinning" style={{ display: 'inline-flex' }}>
+              <Icon name="refresh" size={18} />
             </span>
+            <span>Cargando padrón…</span>
           </div>
-          {loadingOrganizers ? (
-            <CertificateTableSkeleton populationLabel="Directores de Área" population="organizadores" />
-          ) : (
-            <CertificateTable
-              organizers={filteredAreaDirectors}
-              onToggleSendCertificate={handleToggleSendCertificate}
-              onRegenerateCertificate={handleRegenerateCertificate}
-              regeneratingIds={regeneratingIds}
-              toggleErrors={toggleErrors}
-              activeCount={filteredAreaDirectors.filter(o => o.sendCertificate).length}
-              totalCount={filteredAreaDirectors.length}
-              populationLabel="Directores de Área"
-              population="organizadores"
-              isLocked={isProcessingBatch || isBulkUpdating}
-              onSelectAllVisible={() => void handleBulkUpdateTable(filteredAreaDirectors, true, 'directors')}
-              onDeselectAllVisible={() => void handleBulkUpdateTable(filteredAreaDirectors, false, 'directors')}
-              selectableCount={getBulkCertificateTargets(filteredAreaDirectors, true).length}
-              deselectableCount={getBulkCertificateTargets(filteredAreaDirectors, false).length}
-              bulkActionPending={bulkActionTable === 'directors'}
-            />
-          )}
         </div>
-      )}
-
-      {/* Sección 2 — Organizadores & Voluntarios (solo en tab organizadores) */}
-      {isOrganizersTab && (
-        <div className="content-box">
-          <div className="cert-section-header">
-            <div className="cert-section-label">
-              <Icon name="users" size={14} />
-              <h2>Organizadores &amp; Voluntarios</h2>
-            </div>
-            <span className="cert-section-count">
-              {hasFiltersApplied ? `${filteredOrgVol.length} de ${orgVolState.length}` : orgVolState.length} persona{orgVolState.length !== 1 ? 's' : ''}
-            </span>
-          </div>
-          {loadingOrganizers ? (
-            <CertificateTableSkeleton populationLabel="Organizadores" population="organizadores" />
-          ) : errorOrganizers ? (
-            <p role="alert">{errorOrganizers}</p>
-          ) : orgVolState.length === 0 ? (
-            <p>No hay organizadores registrados.</p>
-          ) : (
-            <CertificateTable
-              organizers={filteredOrgVol}
-              onToggleSendCertificate={handleToggleSendCertificate}
-              onRegenerateCertificate={handleRegenerateCertificate}
-              regeneratingIds={regeneratingIds}
-              toggleErrors={toggleErrors}
-              activeCount={filteredOrgVol.filter(o => o.sendCertificate).length}
-              totalCount={filteredOrgVol.length}
-              populationLabel="Organizadores"
-              population="organizadores"
-              isLocked={isProcessingBatch || isBulkUpdating}
-              emissionTypeMap={emissionTypeMap}
-              onEmissionTypeChange={handleEmissionTypeChange}
-              savingTemplateIds={savingTemplateIds}
-              templateErrors={templateErrors}
-              onSelectAllVisible={() => void handleBulkUpdateTable(filteredOrgVol, true, 'organizers')}
-              onDeselectAllVisible={() => void handleBulkUpdateTable(filteredOrgVol, false, 'organizers')}
-              selectableCount={getBulkCertificateTargets(filteredOrgVol, true).length}
-              deselectableCount={getBulkCertificateTargets(filteredOrgVol, false).length}
-              bulkActionPending={bulkActionTable === 'organizers'}
-            />
-          )}
-        </div>
-      )}
-
-      {/* Sección — Participantes */}
-      {isParticipantsTab && (
-        <div className="content-box">
-          {loadingParticipants ? (
-            <CertificateTableSkeleton
-              populationLabel="Participantes"
-              population="participantes"
-            />
-          ) : errorParticipants ? (
-            <p role="alert">{errorParticipants}</p>
-          ) : partState.length === 0 ? (
-            <>
-              <p>No hay participantes registrados.</p>
-              <div className="empty-state">
-                <div className="empty-icon-box">
-                  <Icon name="fileText" />
-                </div>
-                <h3 className="empty-title">Sin certificados procesados</h3>
-                <p className="empty-desc">
-                  Configura la plantilla en <strong>Google Slides</strong> y la carpeta de destino en <strong>Google Drive</strong> para emitir certificados en PDF para los participantes.
-                </p>
-                <div className="integration-preview-badge">
-                  <Icon name="info" />
-                  <span>Estado: Módulo de generación en Drive preparado</span>
-                </div>
-              </div>
-            </>
-          ) : (
-            <CertificateTable
-              organizers={filtered}
-              onToggleSendCertificate={handleToggleSendCertificate}
-              onRegenerateCertificate={handleRegenerateCertificate}
-              regeneratingIds={regeneratingIds}
-              toggleErrors={toggleErrors}
-              activeCount={filtered.filter((p) => p.sendCertificate).length}
-              totalCount={filtered.length}
-              populationLabel="Participantes"
-              population="participantes"
-              isLocked={isProcessingBatch || isBulkUpdating}
-              onSelectAllVisible={() => void handleBulkUpdateTable(filtered, true, 'participants')}
-              onDeselectAllVisible={() => void handleBulkUpdateTable(filtered, false, 'participants')}
-              selectableCount={getBulkCertificateTargets(filtered, true).length}
-              deselectableCount={getBulkCertificateTargets(filtered, false).length}
-              bulkActionPending={bulkActionTable === 'participants'}
-            />
-          )}
-        </div>
-      )}
-
-      {/* Tabs pendientes */}
-      {activeTab === 'speakers' && (
-        <EmptyStatePending
-          title="Speakers — Próximamente"
-          description="La hoja de Google Sheets para Speakers aún no está vinculada. Una vez integrada, podrás gestionar y emitir certificados de ponencia desde aquí."
-          iconName="mic"
+      ) : !error ? (
+        <CertificatePanel
+          key={group.name}
+          group={group}
+          rows={rows}
+          busy={busy}
+          onGenerate={generate}
+          onRefresh={() => { setNotice(''); setNoticeIsError(false); setRevision(value => value + 1); }}
         />
-      )}
-
-      {activeTab === 'sponsors' && (
-        <EmptyStatePending
-          title="Auspicios & Patrocinios — Próximamente"
-          description="La hoja de Google Sheets para Auspicios y Patrocinios aún no está vinculada. Una vez integrada, podrás gestionar y emitir certificados de reconocimiento desde aquí."
-          iconName="star"
-        />
-      )}
-
-      {/* Modal de confirmación para generación de lote */}
-      <GenerateBatchModal
-        isOpen={isBatchModalOpen}
-        onClose={() => setIsBatchModalOpen(false)}
-        organizers={currentList}
-        onConfirm={handleConfirmBatch}
-        isProcessing={isProcessingBatch}
-        populationLabel={isOrganizersTab ? 'organizadores' : 'participantes'}
-      />
-
+      ) : null}
     </>
   );
-};
+}
+
+export function CertificatesPage() {
+  const { user } = useAuth();
+  return user?.idToken ? (
+    <Roster key={user.idToken} token={user.idToken} />
+  ) : (
+    <div className="notice-banner certificate-notice-error" role="alert">
+      <Icon name="alertCircle" />
+      <span>Inicia sesión para ver certificados.</span>
+    </div>
+  );
+}

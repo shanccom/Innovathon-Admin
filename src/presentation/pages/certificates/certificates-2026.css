@@ -1,0 +1,26 @@
+.cert-2026-scroll {
+  overflow-x: auto;
+  max-height: 62vh;
+}
+
+.cert-2026-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.cert-2026-scroll input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--color-purple-primary);
+  cursor: pointer;
+}
+
+.cert-2026-scroll input[type="checkbox"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.cert-2026-designs {
+  flex-wrap: wrap;
+}

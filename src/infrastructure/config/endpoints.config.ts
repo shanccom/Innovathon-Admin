@@ -17,9 +17,9 @@ export const APPS_SCRIPT_ENDPOINTS = {
   attendance: 'https://script.google.com/macros/s/AKfycbyw7LsfMZlhDWTDmCjXg-MhHlsqjIqWLnVUtQEaje1CJ-g7pgijFo2ayLeiMjrjuHx6VA/exec',
 
   /**
-   * Endpoint futuro para Certificados (generación de PDFs en Google Drive, plantillas y firmas)
+   * Certificates 2026 uses the same-origin API. The previous JSONP URL is retired.
    */
-  certificates: 'https://script.google.com/macros/s/AKfycbwUGwkLjrelCVMIIyE3EHRHbRLF3V5hYusYY6dAWnAp0W2Gp3JmlhJ9tglOFkua6dir/exec',
+  certificates: '/api/certificates',
 
   /**
    * Endpoint para Comunicados masivos (Gmail API / Apps Script MailApp)
