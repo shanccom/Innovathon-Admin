@@ -2,18 +2,30 @@
 // Never accept an authorization URL, spreadsheet, or template from the caller.
 function certificateAccess_(idToken) {
   const accessUrl = 'https://script.google.com/macros/s/AKfycbxDv6rZk3VLpozNT3K5dvcSSdYWMl77xmwrCSUkbwBXZ2xWqBBLVf-o6lXJrNOpii2gXw/exec';
-  const response = UrlFetchApp.fetch(`${accessUrl}?action=getMyAccess&idToken=${encodeURIComponent(idToken)}`,
-    { muteHttpExceptions: true });
-  if (response.getResponseCode() !== 200) return 'UNAVAILABLE';
-  const access = JSON.parse(response.getContentText());
-  if (access.ok !== true || !Array.isArray(access.modules) ||
-      typeof access.email !== 'string' || !access.email.trim()) {
-    return access.error === 'INVALID_TOKEN' ? 'INVALID_TOKEN' : 'FORBIDDEN';
+  try {
+    const response = UrlFetchApp.fetch(`${accessUrl}?action=getMyAccess&idToken=${encodeURIComponent(idToken)}`,
+      { muteHttpExceptions: true });
+    if (response.getResponseCode() !== 200) return 'ACCESS_UNAVAILABLE';
+    const access = JSON.parse(response.getContentText());
+    if (access?.ok === false && ['INVALID_TOKEN', 'FORBIDDEN'].includes(access.error)) return access.error;
+    if (access?.ok !== true || !Array.isArray(access.modules) ||
+        typeof access.email !== 'string' || !access.email.trim()) return 'ACCESS_UNAVAILABLE';
+    return access.modules.includes('certificados') ? null : 'FORBIDDEN';
+  } catch {
+    return 'ACCESS_UNAVAILABLE';
   }
-  return access.modules.includes('certificados') ? null : 'FORBIDDEN';
+}
+
+function rosterFailureCode_(error) {
+  if (['ROSTER_ACCESS', 'ROSTER_TAB'].includes(error.message)) return error.message;
+  if (error.message.startsWith('Missing script property:')) return 'CONFIGURATION';
+  return 'ROSTER_INVALID';
 }
 
 function certificateWebRequest_(request) {
+  if (!request || typeof request !== 'object' || Array.isArray(request)) {
+    return { ok: false, error: 'INVALID_REQUEST' };
+  }
   const { action, idToken, ids } = request;
   if (typeof idToken !== 'string' || !idToken || idToken.length > 4096) {
     return { ok: false, error: 'INVALID_TOKEN' };
@@ -28,14 +40,19 @@ function certificateWebRequest_(request) {
   }
   const denied = certificateAccess_(idToken);
   if (denied) return { ok: false, error: denied };
-  const properties = PropertiesService.getScriptProperties();
-  const spreadsheetId = properties.getProperty('SPREADSHEET_ID');
-  const tab = properties.getProperty('ROSTER_SHEET_NAME');
-  if (!spreadsheetId || !tab) return { ok: false, error: 'CONFIGURATION' };
-  const sheet = SpreadsheetApp.openById(spreadsheetId).getSheetByName(tab);
-  if (!sheet) return { ok: false, error: 'CONFIGURATION' };
+  let sheet;
+  try {
+    sheet = openCertificateRoster_(PropertiesService.getScriptProperties());
+  } catch (error) {
+    return { ok: false, error: rosterFailureCode_(error) };
+  }
   if (action === 'list') {
-    const { byId } = readCertificateRoster_(sheet);
+    let byId;
+    try {
+      ({ byId } = readCertificateRoster_(sheet));
+    } catch (error) {
+      return { ok: false, error: rosterFailureCode_(error) };
+    }
     const allowed = new Set(certificateRoutes_().flatMap(group => group[2].map(pair => pair[0])));
     const rows = Array.from(byId.values(), entry => {
       const label = certificateLabel_(entry);
@@ -57,17 +74,43 @@ function certificateWebRequest_(request) {
 }
 
 function doPost(e) {
+  let request;
+  try {
+    request = JSON.parse(e.postData.contents);
+  } catch {
+    request = null;
+  }
   let result;
   try {
-    result = certificateWebRequest_(JSON.parse(e.postData.contents));
+    result = certificateWebRequest_(request);
   } catch (error) {
     // Do not return exceptions, upstream URLs, or token-bearing request details.
-    let code = 'UNAVAILABLE';
+    let code = 'GENERATION_FAILED';
     if (error.message === 'Another certificate batch is running.') code = 'BUSY';
     if (error.message === 'SELECTION_CHANGED') code = 'SELECTION_CHANGED';
+    if (error.message === 'ROSTER_INVALID') code = 'ROSTER_INVALID';
     if (/^(Conflicting output|Roster and Drive disagree)/.test(error.message)) code = 'CONFLICT';
     if (/^(Missing |Duplicate |Expected |Slide |Unrecognized )/.test(error.message)) code = 'CONFIGURATION';
     result = { ok: false, error: code };
   }
+  if (!result.ok) {
+    const action = ['list', 'generate'].includes(request?.action) ? request.action : 'unknown';
+    console.warn(`certificates ${action}: ${result.error}`);
+  }
   return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// Run from the standalone editor to authorize scopes and verify the configured roster.
+// It does not generate PDFs, make an Access request, or log user data.
+function checkStandaloneSetup() {
+  let result;
+  try {
+    const sheet = openCertificateRoster_(PropertiesService.getScriptProperties());
+    readCertificateRoster_(sheet);
+    result = { ok: true };
+  } catch (error) {
+    result = { ok: false, error: rosterFailureCode_(error) };
+  }
+  console.log(`certificates setup: ${result.ok ? 'OK' : result.error}`);
+  return result;
 }

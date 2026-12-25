@@ -25,13 +25,20 @@ function fixture(rows = [person()]) {
   };
   const alerts: string[] = [];
   const writes = vi.fn((r: number, c: number, value: string) => { matrix[r - 1][c - 1] = value; });
+  const readRows = vi.fn(() => matrix.map(row => [...row]));
   const sheet = {
-    getDataRange: () => ({ getValues: () => matrix.map(row => [...row]) }),
-    getRange: (row: number, col: number) => ({ setValue: (value: string) => writes(row, col, value) }),
+    getDataRange: () => ({ getValues: readRows }),
+    getRange: (row: number, col: number, count = 1, width = 1) => ({
+      getValue: () => matrix[row - 1]?.[col - 1],
+      getValues: () => matrix.slice(row - 1, row - 1 + count).map(values => values.slice(col - 1, col - 1 + width)),
+      setValue: (value: string) => writes(row, col, value),
+    }),
   };
   const pdfs: { folder: string; name: string; text: string; pages: number; getName(): string; getUrl(): string; getMimeType(): string; getDescription(): string }[] = [];
   const children = new Map<string, string[]>();
   const decks = new Map<string, { note: string; text: string }[]>();
+  const searchFiles = vi.fn((id: string, query: string) => iterator(pdfs.filter(file =>
+    file.folder === id && query.includes(`title = '${file.name}'`))));
   const removed = vi.fn();
   const temporary = new Map<string, { getId(): string; setTrashed(value: boolean): void; isTrashed(): boolean }>();
   const copies = vi.fn((id: string) => {
@@ -64,6 +71,7 @@ function fixture(rows = [person()]) {
     getFiles: () => id === 'temp'
       ? iterator([...temporary.values()].filter(file => !file.isTrashed()))
       : iterator(pdfs.filter(file => file.folder === id)),
+    searchFiles: (query: string) => searchFiles(id, query),
     createFile: (blob: { name: string; text: string; pages: number }) => {
       let description = '';
       const pdf = {
@@ -114,20 +122,30 @@ function fixture(rows = [person()]) {
     if (id !== 'new-sheet') throw new Error('unexpected spreadsheet');
     return services.SpreadsheetApp.getActiveSpreadsheet();
   });
-  function post(body: object) {
+  const warn = vi.fn();
+  function post(body: object, action = 'doPost(e)') {
     const env = {
       ...services,
       SpreadsheetApp: { ...services.SpreadsheetApp, openById: open },
       ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (s: string) => ({ setMimeType: () => JSON.parse(s) }) },
       UrlFetchApp: { fetch: () => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify(access()) }) },
+      console: { warn, log: warn },
       e: { postData: { contents: JSON.stringify(body) } },
     };
-    return new Function(...Object.keys(env), `${Object.values(sources).join('\n')}\nreturn doPost(e);`)(...Object.values(env));
+    return new Function(...Object.keys(env), `${Object.values(sources).join('\n')}\nreturn ${action};`)(...Object.values(env));
   }
   function run(action = 'generateBatch') {
-    return new Function(...Object.keys(services), `${Object.values(sources).join('\n')}\nreturn ${action}();`)(...Object.values(services));
+    const env = {
+      ...services,
+      PropertiesService: { getScriptProperties: () => ({
+        ...services.PropertiesService.getScriptProperties(),
+        getProperty: (key: string) => settings[key] ?? (key === 'SPREADSHEET_ID' ? 'new-sheet' : undefined),
+      }) },
+      SpreadsheetApp: { ...services.SpreadsheetApp, openById: open },
+    };
+    return new Function(...Object.keys(env), `${Object.values(sources).join('\n')}\nreturn ${action}();`)(...Object.values(env));
   }
-  return { run, post, access, open, matrix, settings, alerts, writes, pdfs, children, decks, copies, removed, acquire, release, temporary };
+  return { run, post, access, open, matrix, settings, alerts, writes, pdfs, children, decks, copies, removed, acquire, release, temporary, readRows, searchFiles, warn };
 }
 
 describe('Certificates web deployment', () => {
@@ -139,10 +157,94 @@ describe('Certificates web deployment', () => {
     f.access.mockReturnValue({ ok: true, modules: ['asistencias'], email: 'operator@example.org' });
     expect(f.post({ action: 'generate', ids: ['a-1'], idToken })).toMatchObject({ ok: false, error: 'FORBIDDEN' });
     f.access.mockImplementation(() => { throw new Error('secret'); });
-    expect(f.post({ action: 'list', idToken })).toEqual({ ok: false, error: 'UNAVAILABLE' });
+    expect(f.post({ action: 'list', idToken })).toEqual({ ok: false, error: 'ACCESS_UNAVAILABLE' });
     expect(f.open).not.toHaveBeenCalled();
     expect(f.copies).not.toHaveBeenCalled();
     expect(f.writes).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes standalone configuration, spreadsheet access, and roster errors without leaking details', () => {
+    const f = fixture();
+    expect(f.post({}, 'checkStandaloneSetup()')).toEqual({ ok: false, error: 'CONFIGURATION' });
+    f.settings.SPREADSHEET_ID = 'wrong-sheet';
+    expect(f.post({ action: 'list', idToken })).toEqual({ ok: false, error: 'ROSTER_ACCESS' });
+    f.settings.SPREADSHEET_ID = 'new-sheet';
+    f.matrix[0][0] = 'wrong header';
+    expect(f.post({ action: 'list', idToken })).toEqual({ ok: false, error: 'ROSTER_INVALID' });
+    expect(f.warn.mock.calls.flat(Infinity).join(' ')).not.toMatch(/a\.b\.c|wrong-sheet|unexpected spreadsheet/);
+    expect(f.copies).not.toHaveBeenCalled();
+    expect(f.writes).not.toHaveBeenCalled();
+  });
+
+  it('queries PDF names across destinations, validates only selected designs, and rereads the roster once', () => {
+    const f = fixture([person(), person('Mentor', '', 'B')]);
+    f.settings.SPREADSHEET_ID = 'new-sheet';
+    f.decks.get('deck-0')![0].text = 'Unrelated design is unfinished';
+    expect(f.post({ action: 'generate', ids: ['a-1', 'b'], idToken })).toMatchObject({ ok: true, data: { generated: 2 } });
+    expect(f.searchFiles).toHaveBeenCalledTimes(11);
+    expect(f.searchFiles.mock.calls.every(([, query]) =>
+      query.includes("title = 'Certificado - a-1.pdf'") && query.includes("title = 'Certificado - b.pdf'"))).toBe(true);
+    expect(f.readRows).toHaveBeenCalledTimes(2);
+    expect(f.pdfs.map(pdf => pdf.folder)).toEqual(['Mentor', 'Mentor']);
+  });
+
+  it('does not write a PDF link to a row moved after batch revalidation', () => {
+    const f = fixture([person(), person('Mentor', '', 'B')]);
+    f.settings.SPREADSHEET_ID = 'new-sheet';
+    f.readRows.mockImplementationOnce(() => f.matrix.map(row => [...row]))
+      .mockImplementationOnce(() => {
+        const snapshot = f.matrix.map(row => [...row]);
+        [f.matrix[1], f.matrix[2]] = [f.matrix[2], f.matrix[1]];
+        return snapshot;
+      });
+    expect(f.post({ action: 'generate', ids: ['a-1', 'b'], idToken })).toMatchObject({
+      ok: true, data: { generated: 0, failed: 2 },
+    });
+    expect(f.writes).not.toHaveBeenCalled();
+    expect(f.pdfs).toHaveLength(2);
+    expect(f.post({ action: 'generate', ids: ['a-1', 'b'], idToken })).toMatchObject({
+      ok: true, data: { recovered: 2, failed: 0 },
+    });
+    expect(f.pdfs).toHaveLength(2);
+  });
+
+  it('reports duplicate roster IDs as roster failures during generation', () => {
+    const f = fixture([person(), person('Mentor', '', 'a-1')]);
+    f.settings.SPREADSHEET_ID = 'new-sheet';
+    const before = JSON.stringify(f.matrix);
+    expect(f.post({ action: 'generate', ids: ['a-1'], idToken })).toEqual({ ok: false, error: 'ROSTER_INVALID' });
+    expect(f.warn).toHaveBeenCalledWith('certificates generate: ROSTER_INVALID');
+    expect(JSON.stringify(f.matrix)).toBe(before);
+    expect(f.pdfs).toHaveLength(0);
+  });
+
+  it('preserves manual sent tracking when columns move between commits', () => {
+    const f = fixture([person(), person('Mentor', '', 'B')]);
+    f.settings.SPREADSHEET_ID = 'new-sheet';
+    f.matrix[0].push('CERTIFICADO ENVIADO');
+    f.matrix[1].push('Manual');
+    f.matrix[2].push('Manual');
+    f.writes.mockImplementation((r, c, value) => {
+      f.matrix[r - 1][c - 1] = value;
+      if (r === 2 && value === 'Generado') {
+        for (const row of f.matrix) [row[6], row[7]] = [row[7], row[6]];
+      }
+    });
+    expect(f.post({ action: 'generate', ids: ['a-1', 'b'], idToken }))
+      .toMatchObject({ ok: true, data: { generated: 1, failed: 1 } });
+    expect(f.matrix[2][f.matrix[0].indexOf('CERTIFICADO ENVIADO')]).toBe('Manual');
+  });
+
+  it('does not link a stale PDF after a recipient edit between commits', () => {
+    const f = fixture([person(), person('Mentor', '', 'B')]);
+    f.settings.SPREADSHEET_ID = 'new-sheet';
+    f.writes.mockImplementation((r, c, value) => {
+      f.matrix[r - 1][c - 1] = value;
+      if (r === 2 && value === 'Generado') f.matrix[2][1] = 'Corrected Name';
+    });
+    expect(f.post({ action: 'generate', ids: ['a-1', 'b'], idToken }))
+      .toMatchObject({ ok: true, data: { generated: 1, failed: 1 } });
+    expect(f.matrix[2].slice(5)).toEqual(['', '']);
   });
 
   it('lists one new roster and issues only requested, marked IDs without sending anything', () => {

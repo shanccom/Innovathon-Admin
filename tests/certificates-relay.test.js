@@ -14,7 +14,7 @@ it('routes the deployed handler to the configured 2026 web app without any netwo
   try {
     await certificates(request(), res);
     expect(upstream).toHaveBeenCalledExactlyOnceWith(
-      'https://script.google.com/macros/s/AKfycbzCKbIL2msW8EFTjWyA1v_ruX4HbDgaklMtHsnEA_wdKhGuFtIfCAlTlJ8xC_WOJvaJ/exec',
+      'https://script.google.com/macros/s/AKfycbw4NizGOvcgoijCy9NvfviHpcyEv9kDEYvjXLFovcU0NjN2x4o6F5sv7VANYGVs-MPY/exec',
       expect.objectContaining({ method: 'POST' }),
     );
     expect(res.statusCode).toBe(200);
@@ -22,6 +22,17 @@ it('routes the deployed handler to the configured 2026 web app without any netwo
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it.each([
+  [() => new Response('', { status: 403 }), 502, 'DEPLOYMENT_ACCESS'],
+  [() => new Response('<html>private sign-in form</html>'), 502, 'DEPLOYMENT_RESPONSE'],
+  [() => Response.json({ ok: false, error: 'ROSTER_ACCESS' }), 503, 'ROSTER_ACCESS'],
+  [() => Response.json({ ok: false, error: 'ACCESS_UNAVAILABLE' }), 502, 'ACCESS_UNAVAILABLE'],
+])('preserves safe diagnostics without exposing the upstream response', async (response, status, error) => {
+  expect(await forwardCertificates(request(), endpoint, async () => response())).toEqual({
+    status, body: { ok: false, error },
+  });
 });
 
 it('does not send credentials to an unconfigured or invalid deployment or accept GET', async () => {

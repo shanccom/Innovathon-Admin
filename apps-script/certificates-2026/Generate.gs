@@ -1,13 +1,21 @@
+function readIssuanceRoster_(sheet, ids, webRequest) {
+  try {
+    return readCertificateRoster_(sheet, ids);
+  } catch (error) {
+    if (webRequest) throw new Error('ROSTER_INVALID');
+    throw error;
+  }
+}
+
 function buildCertificatePlan_(webRequest) {
   const properties = PropertiesService.getScriptProperties();
-  const sheetName = requiredProperty_(properties, 'ROSTER_SHEET_NAME');
-  const sheet = webRequest ? webRequest.sheet : SpreadsheetApp.getActiveSpreadsheet().getSheetByName(sheetName);
-  if (!sheet) throw new Error(`Roster tab not found: ${sheetName}.`);
-  const roster = readCertificateRoster_(sheet, webRequest && webRequest.ids);
+  const sheet = webRequest ? webRequest.sheet : openCertificateRoster_(properties);
+  const roster = readIssuanceRoster_(sheet, webRequest && webRequest.ids, webRequest);
   if (webRequest && roster.selected.length !== webRequest.ids.length) {
     throw new Error('SELECTION_CHANGED');
   }
-  const { routes, tempFolder } = loadCertificateConfig_(properties);
+  const labels = new Set(roster.selected.map(certificateLabel_));
+  const { routes, tempFolder } = loadCertificateConfig_(properties, webRequest ? labels : undefined);
   const jobs = roster.selected.map(entry => {
     const label = certificateLabel_(entry);
     const route = routes.get(label);
@@ -18,17 +26,22 @@ function buildCertificatePlan_(webRequest) {
 
   // Look in every destination so a changed role cannot silently duplicate an existing PDF.
   const jobNames = new Map(jobs.map(job => [job.fileName, job]));
-  for (const { outputFolder } of routes.values()) {
-    const files = outputFolder.getFiles();
-    while (files.hasNext()) {
-      const file = files.next();
-      const job = jobNames.get(file.getName());
-      if (!job) continue;
-      if (job.existing || outputFolder.getId() !== job.route.outputFolder.getId() ||
-          file.getMimeType() !== 'application/pdf' || file.getDescription() !== certificateOutputStamp_(job)) {
-        throw new Error(`Conflicting output for certificate ${job.entry.id}.`);
+  const names = Array.from(jobNames.keys());
+  for (let i = 0; i < names.length; i += 20) {
+    // Stable IDs are restricted to ASCII alphanumerics, dash and underscore.
+    const query = `trashed = false and (${names.slice(i, i + 20).map(name => `title = '${name}'`).join(' or ')})`;
+    for (const { outputFolder } of routes.values()) {
+      const files = outputFolder.searchFiles(query);
+      while (files.hasNext()) {
+        const file = files.next();
+        const job = jobNames.get(file.getName());
+        if (!job) continue;
+        if (job.existing || outputFolder.getId() !== job.route.outputFolder.getId() ||
+            file.getMimeType() !== 'application/pdf' || file.getDescription() !== certificateOutputStamp_(job)) {
+          throw new Error(`Conflicting output for certificate ${job.entry.id}.`);
+        }
+        job.existing = file;
       }
-      job.existing = file;
     }
   }
   for (const job of jobs) {
@@ -112,6 +125,7 @@ function runCertificateBatch_(report, webRequest) {
     const { sheet, tempFolder, properties, jobs } = buildCertificatePlan_(webRequest);
     report.selected = jobs.length;
     cleanPreviousCopies_(tempFolder, properties, report.warnings);
+    const completed = [];
     for (const job of jobs) {
       if (job.existing && job.entry.status === 'Generado' && job.entry.url) {
         report.skipped++;
@@ -119,12 +133,23 @@ function runCertificateBatch_(report, webRequest) {
       }
       try {
         const pdf = job.existing || renderCertificatePdf_(job, tempFolder, properties, report.warnings);
-        recordCertificate_(sheet, job.entry, pdf.getUrl());
-        if (job.existing) report.recovered++;
-        else report.generated++;
+        completed.push({ job, url: pdf.getUrl() });
       } catch (error) {
         report.errors.push(`${job.entry.id}: ${error.message}`);
       }
+    }
+    if (completed.length) {
+      const roster = readIssuanceRoster_(sheet, [], webRequest);
+      for (const { job, url } of completed) {
+        try {
+          recordCertificate_(sheet, roster, job.entry, url);
+          if (job.existing) report.recovered++;
+          else report.generated++;
+        } catch (error) {
+          report.errors.push(`${job.entry.id}: ${error.message}`);
+        }
+      }
+      SpreadsheetApp.flush();
     }
   } finally {
     lock.releaseLock();

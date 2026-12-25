@@ -26,7 +26,14 @@ const messages: Record<string, string> = {
   SELECTION_CHANGED: 'La selección cambió en la hoja. Actualiza el padrón.',
   BUSY: 'Ya se está generando un lote. Espera a que termine y actualiza el padrón.',
   CONFLICT: 'Hay un PDF que no coincide con el padrón. Revisa la hoja y Drive.',
-  CONFIGURATION: 'Revisa SPREADSHEET_ID, la pestaña y las columnas. Usa «Validar lote» en la hoja para ver el detalle.',
+  CONFIGURATION: 'Revisa las propiedades del script y ejecuta checkStandaloneSetup en el editor de Apps Script.',
+  DEPLOYMENT_ACCESS: 'Google rechazó el acceso al despliegue. Revisa los permisos del nuevo /exec.',
+  DEPLOYMENT_RESPONSE: 'El nuevo /exec no devolvió JSON. Revisa que la versión activa incluya WebApp.gs y doPost.',
+  ACCESS_UNAVAILABLE: 'No se pudo comprobar el acceso con el servicio de autenticación. No se abrió el padrón.',
+  ROSTER_ACCESS: 'Apps Script no pudo abrir el Sheet nuevo. Revisa SPREADSHEET_ID y el acceso de la cuenta que ejecuta.',
+  ROSTER_TAB: 'No se encontró la pestaña indicada en ROSTER_SHEET_NAME.',
+  ROSTER_INVALID: 'Revisa los encabezados, los IDs y los nombres de las filas marcadas del padrón.',
+  GENERATION_FAILED: 'No se pudo confirmar la generación. Revisa Ejecuciones y actualiza el padrón antes de reintentar.',
 };
 
 function isRecipient(row: Recipient) {

@@ -1,5 +1,5 @@
 // Set this once after deploying the 2026 project. Vite and Vercel import the same handler.
-const CERTIFICATES_2026_EXEC_URL = 'https://script.google.com/macros/s/AKfycbzCKbIL2msW8EFTjWyA1v_ruX4HbDgaklMtHsnEA_wdKhGuFtIfCAlTlJ8xC_WOJvaJ/exec';
+const CERTIFICATES_2026_EXEC_URL = 'https://script.google.com/macros/s/AKfycbw4NizGOvcgoijCy9NvfviHpcyEv9kDEYvjXLFovcU0NjN2x4o6F5sv7VANYGVs-MPY/exec';
 
 function failure(status, error) {
   return { status, body: { ok: false, error } };
@@ -36,14 +36,18 @@ export async function forwardCertificates(req, endpoint, upstream = fetch) {
     const response = await upstream(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...body, idToken: token }), redirect: 'follow',
-      signal: AbortSignal.timeout(90000),
+      signal: AbortSignal.timeout(body.action === 'list' ? 25000 : 90000),
     });
+    if ([401, 403].includes(response.status)) return failure(502, 'DEPLOYMENT_ACCESS');
     if (!response.ok) return failure(502, 'UNAVAILABLE');
-    const result = await response.json();
+    const result = await response.json().catch(() => null);
+    if (!result) return failure(502, 'DEPLOYMENT_RESPONSE');
     if (result?.ok === true && result.data) return { status: 200, body: result };
     const codes = new Map([
       ['FORBIDDEN', 403], ['INVALID_TOKEN', 401], ['BUSY', 409], ['SELECTION_CHANGED', 409],
       ['CONFIGURATION', 503], ['CONFLICT', 409], ['INVALID_REQUEST', 400],
+      ['ACCESS_UNAVAILABLE', 502], ['ROSTER_ACCESS', 503], ['ROSTER_TAB', 503],
+      ['ROSTER_INVALID', 503], ['GENERATION_FAILED', 502],
     ]);
     if (codes.has(result?.error)) return failure(codes.get(result.error), result.error);
   } catch {

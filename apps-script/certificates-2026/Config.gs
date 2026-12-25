@@ -56,7 +56,7 @@ function countNameFields_(elements) {
   }, 0);
 }
 
-function loadCertificateConfig_(properties) {
+function loadCertificateConfig_(properties, selectedLabels) {
   const root = DriveApp.getFolderById(requiredProperty_(properties, 'OUTPUT_ROOT_FOLDER_ID'));
   const tempFolder = DriveApp.getFolderById(requiredProperty_(properties, 'TEMP_FOLDER_ID'));
   const usedFolders = new Set([root.getId()]);
@@ -66,15 +66,18 @@ function loadCertificateConfig_(properties) {
     const id = requiredProperty_(properties, property);
     if (usedDecks.has(id)) throw new Error('Each template group must use a different presentation.');
     usedDecks.add(id);
-    const templateFile = DriveApp.getFileById(id);
-    const slides = SlidesApp.openById(id).getSlides();
+    const needsDeck = !selectedLabels || entries.some(([label]) => selectedLabels.has(label));
+    const templateFile = needsDeck ? DriveApp.getFileById(id) : null;
+    const slides = needsDeck ? SlidesApp.openById(id).getSlides() : [];
     const parent = uniqueFolder_(root, group);
     usedFolders.add(parent.getId());
     for (const [label, name] of entries) {
       const outputFolder = uniqueFolder_(parent, name);
-      const slide = findUniqueSlideByNote_(slides, label);
-      if (countNameFields_(slide.getPageElements()) !== 1) {
-        throw new Error(`Slide "${label}" must contain exactly one {{NOMBRE}} in a text shape.`);
+      if (!selectedLabels || selectedLabels.has(label)) {
+        const slide = findUniqueSlideByNote_(slides, label);
+        if (countNameFields_(slide.getPageElements()) !== 1) {
+          throw new Error(`Slide "${label}" must contain exactly one {{NOMBRE}} in a text shape.`);
+        }
       }
       routes.set(label, { templateFile, outputFolder });
       usedFolders.add(outputFolder.getId());
